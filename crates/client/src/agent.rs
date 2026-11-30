@@ -34,13 +34,72 @@ struct Instance {
     client: reqwest::Client,
 }
 
+const DEFAULT_PROXY_PAUSE_REASON: &str = "管理员已临时关闭代理功能，请稍后访问!";
+
+#[derive(Debug, Clone, Default, Deserialize, serde::Serialize)]
+struct ProxyPause {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    reason: String,
+}
+
 #[derive(Deserialize)]
 struct PublicConfig {
     enabled_proxies: Vec<String>,
     user_access: Option<Value>,
     quota: Option<Value>,
     #[serde(default)]
+    proxy_pause: Option<ProxyPause>,
+    #[serde(default)]
     download: Option<Value>,
+}
+
+impl PublicConfig {
+    fn manually_paused(&self) -> bool {
+        self.proxy_pause.as_ref().is_some_and(|pause| pause.enabled)
+    }
+
+    fn quota_stopped(&self) -> bool {
+        let Some(quota) = self.quota.as_ref() else {
+            return false;
+        };
+        let enabled = quota["enabled"].as_bool().unwrap_or(false);
+        let status = quota["status"].as_str().unwrap_or("");
+        let on_exceeded = quota["on_exceeded"].as_str().unwrap_or("stop_proxy");
+        enabled && matches!(status, "exhausted" | "reserved") && on_exceeded != "throttle"
+    }
+
+    fn proxy_stopped(&self) -> bool {
+        self.manually_paused() || self.quota_stopped()
+    }
+
+    fn proxy_status_json(&self) -> Value {
+        if let Some(pause) = self.proxy_pause.as_ref().filter(|pause| pause.enabled) {
+            let reason = pause.reason.trim();
+            let reason = if reason.is_empty() {
+                DEFAULT_PROXY_PAUSE_REASON
+            } else {
+                reason
+            };
+            return json!({
+                "available": false,
+                "state": "paused",
+                "reason": reason,
+            });
+        }
+        if self.quota_stopped() {
+            return json!({
+                "available": false,
+                "state": "quota_exceeded",
+                "reason": "monthly traffic quota exceeded",
+            });
+        }
+        json!({
+            "available": true,
+            "state": "available",
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -179,7 +238,10 @@ impl Instance {
                     };
                     (
                         format!("{}{path}", self.base_url),
-                        json!(config.enabled_proxies.iter().any(|p| p == adapter)),
+                        json!(
+                            !config.proxy_stopped()
+                                && config.enabled_proxies.iter().any(|p| p == adapter)
+                        ),
                     )
                 } else {
                     (s.repo_url.clone(), Value::Null)
@@ -208,9 +270,16 @@ impl Instance {
             _ => {}
         }
         let config: PublicConfig = self.read("/api/public-config").await?;
+        let proxy_status = config.proxy_status_json();
         if matches!(call, Call::Instance) {
+            let effective_proxies: &[String] = if config.proxy_stopped() {
+                &[]
+            } else {
+                &config.enabled_proxies
+            };
             return Ok(
-                json!({"base_url": self.base_url, "enabled_proxies": config.enabled_proxies,
+                json!({"base_url": self.base_url, "enabled_proxies": effective_proxies,
+                "proxy_status": proxy_status, "proxy_pause": config.proxy_pause,
                 "user_access": config.user_access, "quota_policy": config.quota,
                 "per_user_usage_available": false, "arbitrary_url_proxy": false, "controlled_download": config.download, "notes": INSTRUCTIONS}),
             );
@@ -235,7 +304,9 @@ impl Instance {
                     row["sources"] = json!(sources);
                     targets.push(row);
                 }
-                Ok(json!({"base_url": self.base_url, "targets": targets, "notes": INSTRUCTIONS}))
+                Ok(
+                    json!({"base_url": self.base_url, "proxy_status": proxy_status, "targets": targets, "notes": INSTRUCTIONS}),
+                )
             }
             Call::Source(args) => {
                 let target = catalog
@@ -255,11 +326,13 @@ impl Instance {
                     .iter()
                     .filter(|t| t["target_code"] == target.code)
                     .collect();
-                Ok(json!({"base_url": self.base_url, "target": target.value(),
+                Ok(
+                    json!({"base_url": self.base_url, "proxy_status": proxy_status, "target": target.value(),
                     "sources": self.sources(&target.code, &catalog, &config)?, "templates": templates,
                     "system_profiles": if target.category == "os" { &catalog.system_profiles[..] } else { &[] },
                     "container_registries": if target.code == "docker" { &catalog.container_registries[..] } else { &[] },
-                    "notes": INSTRUCTIONS}))
+                    "notes": INSTRUCTIONS}),
+                )
             }
             Call::Instance | Call::CheckDownload(_) | Call::DownloadFile(_) => unreachable!(),
         }
@@ -524,5 +597,88 @@ pub(super) fn run(base_url: &str, command: Option<AgentCommand>) -> anyhow::Resu
         Ok(())
     } else {
         serve(&instance, &runtime, io::stdin().lock(), io::stdout().lock())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_catalog() -> Catalog {
+        Catalog {
+            targets: vec![Target {
+                code: "npm".into(),
+                category: "lang".into(),
+                aliases: vec![],
+                metadata: serde_json::Map::new(),
+            }],
+            sources: vec![Source {
+                target_code: "npm".into(),
+                provider_code: "mirrorproxy".into(),
+                repo_url: "/npm".into(),
+                capability: "proxy".into(),
+                metadata: serde_json::Map::new(),
+            }],
+            templates: vec![],
+            system_profiles: vec![],
+            container_registries: vec![],
+        }
+    }
+
+    #[test]
+    fn paused_or_quota_exhausted_instance_marks_proxy_sources_disabled() {
+        let instance = Instance::new("https://mirror.example.com").unwrap();
+        let catalog = sample_catalog();
+
+        let paused = PublicConfig {
+            enabled_proxies: vec!["npm".into()],
+            user_access: None,
+            quota: None,
+            proxy_pause: Some(ProxyPause {
+                enabled: true,
+                reason: String::new(),
+            }),
+            download: None,
+        };
+        assert!(paused.proxy_stopped());
+        assert_eq!(paused.proxy_status_json()["available"], false);
+        assert_eq!(paused.proxy_status_json()["state"], "paused");
+        assert_eq!(
+            paused.proxy_status_json()["reason"],
+            DEFAULT_PROXY_PAUSE_REASON
+        );
+        let sources = instance.sources("npm", &catalog, &paused).unwrap();
+        assert_eq!(sources[0]["enabled"], false);
+
+        let exhausted = PublicConfig {
+            enabled_proxies: vec!["npm".into()],
+            user_access: None,
+            quota: Some(json!({
+                "enabled": true,
+                "status": "exhausted",
+                "on_exceeded": "stop_proxy"
+            })),
+            proxy_pause: None,
+            download: None,
+        };
+        assert!(exhausted.proxy_stopped());
+        assert_eq!(exhausted.proxy_status_json()["state"], "quota_exceeded");
+        let sources = instance.sources("npm", &catalog, &exhausted).unwrap();
+        assert_eq!(sources[0]["enabled"], false);
+
+        let throttled = PublicConfig {
+            enabled_proxies: vec!["npm".into()],
+            user_access: None,
+            quota: Some(json!({
+                "enabled": true,
+                "status": "exhausted",
+                "on_exceeded": "throttle"
+            })),
+            proxy_pause: None,
+            download: None,
+        };
+        assert!(!throttled.proxy_stopped());
+        let sources = instance.sources("npm", &catalog, &throttled).unwrap();
+        assert_eq!(sources[0]["enabled"], true);
     }
 }

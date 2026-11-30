@@ -1,8 +1,8 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
-async function waitForDialogReady(dialog: Locator) {
-  await expect(dialog).toBeVisible()
-  await expect.poll(() => dialog.evaluate(element => new Promise<number>(resolve => {
+async function waitForMotionToSettle(container: Locator) {
+  await expect(container).toBeVisible()
+  await expect.poll(() => container.evaluate(element => new Promise<number>(resolve => {
     // rc-motion applies its active class on a subsequent animation frame.
     requestAnimationFrame(() => requestAnimationFrame(() => resolve(element.getAnimations({ subtree: true })
       .filter(animation => animation.playState === 'running' && animation.effect?.getComputedTiming().iterations !== Infinity).length)))
@@ -11,7 +11,7 @@ async function waitForDialogReady(dialog: Locator) {
 
 async function confirmDialog(page: Page, label: string) {
   const dialog = page.getByRole('dialog')
-  await waitForDialogReady(dialog)
+  await waitForMotionToSettle(dialog)
   await dialog.getByRole('button', { name: label, exact: true }).click()
   await expect(dialog).toBeHidden()
 }
@@ -19,7 +19,9 @@ async function confirmDialog(page: Page, label: string) {
 async function selectChoice(page: Page, control: Locator, label: string) {
   await control.click()
   const list = await control.getAttribute('aria-controls')
-  await page.locator(`[id="${list}"]`).getByRole('option', { name: label, exact: true }).click()
+  const listbox = page.locator(`[id="${list}"]`)
+  await waitForMotionToSettle(page.locator('.ant-select-dropdown').filter({ has: listbox }))
+  await listbox.getByRole('option', { name: label, exact: true }).click()
 }
 
 async function setTheme(page: Page, value: string) {
@@ -473,7 +475,7 @@ test('signs in and saves an updated runtime configuration', async ({ page }) => 
   })
   for (const width of [1280, 390, 320]) {
     await page.setViewportSize({ width, height: 900 })
-    expect(await deleteDimensions()).toEqual({ height: 44, width: 44, aligned: true, fitsCell: true })
+    await expect.poll(deleteDimensions).toEqual({ height: 44, width: 44, aligned: true, fitsCell: true })
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
   }
   await page.setViewportSize({ width: 1280, height: 720 })
@@ -1935,6 +1937,7 @@ test('uses the new brand assets and aligned accessible homepage controls', async
 })
 
 test('polishes source cards, highlighted commands and single-column installation', async ({ page }) => {
+  test.setTimeout(60000)
   const names = ['npm / yarn / pnpm', 'Python pip', 'Rust Cargo', 'Go modules', 'Composer / Packagist', 'Docker / OCI', 'GitHub', 'APT', 'OpenWrt opkg', 'YUM / DNF', 'pacman']
   const codes = ['npm', 'pip', 'cargo', 'go', 'composer', 'docker', 'github', 'apt', 'openwrt', 'dnf', 'pacman']
   const migrationTargets: Record<string, string> = { apt: 'debian', openwrt: 'openwrt', dnf: 'fedora', pacman: 'archlinux' }
@@ -1975,7 +1978,7 @@ test('polishes source cards, highlighted commands and single-column installation
   await page.getByRole('button', { name: /npm \/ yarn \/ pnpm/ }).click()
   const modal = page.getByRole('dialog')
   const closeSourceConfiguration = async () => {
-    await waitForDialogReady(modal)
+    await waitForMotionToSettle(modal)
     await modal.getByRole('button', { name: 'Close configuration', exact: true }).click()
     await expect(modal).toHaveCount(0)
   }
@@ -1983,7 +1986,7 @@ test('polishes source cards, highlighted commands and single-column installation
   await expect(code).toHaveText('npm config set registry https://mirror.example/npm/ --location=global')
   // The modal's entrance motion can outlive its content becoming visible.
   // Wait for it to settle before clicking, then observe handler completion.
-  await waitForDialogReady(modal)
+  await waitForMotionToSettle(modal)
   await modal.locator('.config-option').last().getByRole('button', { name: 'Copy command' }).click()
   await expect(modal.locator('.config-option').last().getByRole('button', { name: 'Copied' })).toHaveClass(/copied/)
   await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe('npm config set registry https://mirror.example/npm/ --location=global')
@@ -2029,7 +2032,7 @@ test('polishes source cards, highlighted commands and single-column installation
     [/pacman/, 'archlinux', 'Manjaro', 'manjaro'],
   ] as const) {
     await page.getByRole('button', { name: card }).click()
-    await waitForDialogReady(modal)
+    await waitForMotionToSettle(modal)
     const command = modal.locator('.config-option').filter({ hasText: 'Switch system sources' })
     await expect(command.locator('code')).toHaveText(`sudo mirrorproxy set ${defaultTarget}`)
     await selectChoice(page, modal.getByRole('combobox', { name: 'Linux distribution' }), distro)

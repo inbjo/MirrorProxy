@@ -184,6 +184,72 @@
 .consumer-ui .stat-row { gap: 8px; font-size: 14px; }
 .consumer-modal .ant-modal-title { font: 600 28px/1.2 var(--apple-display); color: var(--apple-ink); }
 .consumer-modal .ant-modal-close { border-radius: 50%; }
+.public-service-pause-modal .ant-modal-container {
+  padding: 0;
+  border: 1px solid var(--apple-hairline);
+  border-radius: 22px;
+  background: var(--apple-canvas);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 18%);
+  overflow: hidden;
+}
+:root[data-theme='dark'] .public-service-pause-modal .ant-modal-container {
+  background: var(--apple-pearl);
+  box-shadow: 0 24px 64px rgb(0 0 0 / 55%);
+}
+.public-service-pause-modal .ant-modal-body { padding: 0; }
+.service-pause-sheet {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  padding: 48px 44px 40px;
+}
+.service-pause-badge {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  margin-bottom: 22px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--apple-error) 10%, transparent);
+  color: var(--apple-error);
+}
+.service-pause-eyebrow {
+  margin-bottom: 10px;
+  color: var(--apple-error);
+  font: 600 13px/1.3 var(--apple-font);
+  letter-spacing: 0.04em;
+}
+.service-pause-title {
+  margin: 0 0 18px;
+  color: var(--apple-ink);
+  font: 600 clamp(26px, 3.6vw, 32px)/1.18 var(--apple-display);
+  letter-spacing: -0.025em;
+  text-wrap: balance;
+}
+.service-pause-message {
+  margin: 0;
+  max-width: 440px;
+  color: var(--apple-ink);
+  font: 400 17px/1.6 var(--apple-font);
+  letter-spacing: -0.015em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.service-pause-footnote {
+  width: 100%;
+  margin: 32px 0 0;
+  padding-top: 20px;
+  border-top: 1px solid var(--apple-hairline);
+  color: var(--apple-muted);
+  font: 400 14px/1.5 var(--apple-font);
+}
+@media (max-width: 500px) {
+  .service-pause-sheet { padding: 36px 24px 32px; }
+  .service-pause-badge { width: 56px; height: 56px; margin-bottom: 18px; }
+  .service-pause-message { font-size: 16px; }
+  .service-pause-footnote { margin-top: 24px; padding-top: 16px; font-size: 13px; }
+}
 .consumer-modal .config-option { padding: 20px; background: var(--apple-parchment); border-radius: 12px; }
 .consumer-modal .config-option p { color: var(--apple-muted); }
 .consumer-modal .config-option code { color: var(--apple-ink); }

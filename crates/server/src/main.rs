@@ -285,6 +285,19 @@ impl AppState {
             configured
         }
     }
+
+    /// Returns only the administrator-configured external base URL.
+    /// Never falls back to untrusted request Host / X-Forwarded-Host headers,
+    /// preventing magic-link and invitation URL poisoning.
+    pub fn configured_public_base_url(&self) -> Option<String> {
+        let configured = self
+            .config()
+            .public_base_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        (!configured.is_empty()).then_some(configured)
+    }
 }
 
 #[cfg(test)]
@@ -2069,6 +2082,14 @@ async fn build_application(config: Config) -> anyhow::Result<BuiltApplication> {
         )
         .route("/admin/api/stats", get(admin_stats))
         .route(
+            "/admin/api/stats/reset-quota",
+            post(admin_reset_monthly_quota),
+        )
+        .route(
+            "/admin/api/proxy-pause",
+            axum::routing::put(admin_update_proxy_pause),
+        )
+        .route(
             "/admin/api/cache",
             get(admin_cache_stats).delete(admin_cache_purge),
         )
@@ -3015,6 +3036,19 @@ async fn rate_limit_middleware(
     let path = request.uri().path().to_string();
     let method = request.method().to_string();
     let target_code = proxy_target_for_path(&path);
+    let is_download_proxy = matches!(path.as_str(), "/api/download" | "/api/download/check");
+    if config.proxy_pause.enabled && (target_code.is_some() || is_download_proxy) {
+        state.observability.observe_rejection("proxy_paused");
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [(header::RETRY_AFTER, HeaderValue::from_static("60"))],
+            Json(serde_json::json!({
+                "error": config.proxy_pause.effective_reason(),
+                "code": "proxy_paused",
+            })),
+        )
+            .into_response();
+    }
     let rate_limit_key = target_code.map(|_| {
         request
             .extensions()
@@ -3494,6 +3528,7 @@ struct PublicConfig {
     site: config::SiteConfig,
     enabled_proxies: Vec<String>,
     quota: PublicQuotaConfig,
+    proxy_pause: config::ProxyPauseConfig,
     user_access: PublicUserAccessConfig,
     registration: PublicRegistrationConfig,
 }
@@ -3531,12 +3566,16 @@ async fn public_config(State(state): State<AppState>, headers: HeaderMap) -> imp
     let config = state.config();
     let (_, month) = quota_period(&config.quota.timezone);
     let quota_status = public_quota_status(&state.database, &config, &month).await;
-    let email_login_enabled = match state.database.smtp_settings().await {
-        Ok(Some(settings)) => settings.enabled,
-        Ok(None) => false,
-        Err(error) => {
-            tracing::warn!(%error, "failed to resolve public email login availability");
-            false
+    let email_login_enabled = if state.configured_public_base_url().is_none() {
+        false
+    } else {
+        match state.database.smtp_settings().await {
+            Ok(Some(settings)) => settings.enabled,
+            Ok(None) => false,
+            Err(error) => {
+                tracing::warn!(%error, "failed to resolve public email login availability");
+                false
+            }
         }
     };
     let public_config = PublicConfig {
@@ -3556,6 +3595,7 @@ async fn public_config(State(state): State<AppState>, headers: HeaderMap) -> imp
             month,
             status: quota_status,
         },
+        proxy_pause: config.proxy_pause.clone(),
         user_access: PublicUserAccessConfig {
             enabled: !config.user_access.base_domain.is_empty(),
             mode: config.user_access.mode.clone(),
@@ -4564,6 +4604,93 @@ async fn admin_stats(headers: HeaderMap, State(state): State<AppState>) -> Respo
         targets: overview.targets,
     })
     .into_response()
+}
+
+async fn admin_reset_monthly_quota(headers: HeaderMap, State(state): State<AppState>) -> Response {
+    let identity = match authenticated_admin(&headers, &state).await {
+        Ok(Some(identity)) => identity,
+        Ok(None) => return unauthorized_response(),
+        Err(error) => {
+            tracing::error!(%error, "administrator authorization query failed");
+            return internal_error_response();
+        }
+    };
+    let config = state.config();
+    let (_, month) = quota_period(&config.quota.timezone);
+    match state
+        .database
+        .reset_monthly_billed_traffic(&identity.username, &month)
+        .await
+    {
+        Ok(previous_response_bytes) => Json(serde_json::json!({
+            "month": month,
+            "previous_response_bytes": previous_response_bytes,
+        }))
+        .into_response(),
+        Err(error) => {
+            tracing::error!(%error, "failed to reset monthly billed traffic");
+            internal_error_response()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct UpdateProxyPauseRequest {
+    enabled: bool,
+    #[serde(default)]
+    reason: String,
+}
+
+async fn admin_update_proxy_pause(
+    headers: HeaderMap,
+    State(state): State<AppState>,
+    Json(request): Json<UpdateProxyPauseRequest>,
+) -> Response {
+    let identity = match authenticated_admin(&headers, &state).await {
+        Ok(Some(identity)) => identity,
+        Ok(None) => return unauthorized_response(),
+        Err(error) => {
+            tracing::error!(%error, "administrator authorization query failed");
+            return internal_error_response();
+        }
+    };
+    let reason = request.reason.trim().to_string();
+    if reason.chars().count() > 500 {
+        return bad_request_response("proxy_pause.reason must be at most 500 characters".into());
+    }
+    let _update = state.config_update.lock().await;
+    let mut next_config = (*state.config()).clone();
+    next_config.proxy_pause = config::ProxyPauseConfig {
+        enabled: request.enabled,
+        reason: if request.enabled {
+            reason
+        } else {
+            String::new()
+        },
+    };
+    let action = if request.enabled {
+        "pause proxy service"
+    } else {
+        "resume proxy service"
+    };
+    if let Err(error) = state
+        .database
+        .save_runtime_config(&identity.username, &next_config, action)
+        .await
+    {
+        tracing::error!(%error, "failed to persist proxy pause state");
+        return internal_error_response();
+    }
+    if request.enabled {
+        state.downloads.cancel_all();
+    }
+    let revision = {
+        let mut runtime = state.runtime.write().unwrap();
+        runtime.config = Arc::new(next_config.clone());
+        runtime.revision = uuid::Uuid::new_v4().to_string();
+        format!("\"{}\"", runtime.revision)
+    };
+    ([(header::ETAG, revision)], Json(next_config.proxy_pause)).into_response()
 }
 
 #[derive(Deserialize)]

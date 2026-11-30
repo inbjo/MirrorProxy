@@ -2,8 +2,12 @@ name: CI
 
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -215,11 +219,11 @@ jobs:
             cargo install cargo-audit --locked --version 0.22.2
           fi
       - name: Audit Rust dependencies
-        # Only the reviewed OIDC public-key verification paths are excepted:
-        # RSA private-key timing (2023-0071) and crypto-bigint secret-integer
-        # timing (2026-0387). Neither path handles private keys in MirrorProxy.
+        # Only the reviewed OIDC public-key verification path is excepted:
+        # RSA private-key timing (RUSTSEC-2023-0071, openidconnect 4.1.0 -> rsa 0.9.10).
+        # MirrorProxy does not perform RSA private-key operations through this dependency.
         # See SECURITY.md; all other vulnerabilities still fail this gate.
-        run: cargo audit --ignore RUSTSEC-2023-0071 --ignore RUSTSEC-2026-0387
+        run: cargo audit --ignore RUSTSEC-2023-0071
       - name: Audit web dependencies
         working-directory: web
         run: |

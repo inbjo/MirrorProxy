@@ -410,3 +410,128 @@ it('switches an already open login page when an invitation fragment is opened', 
   unmount()
   vi.unstubAllGlobals()
 })
+
+describe('proxy pause banner and admin overview controls', () => {
+  afterEach(() => {
+    cleanup()
+    vi.unstubAllGlobals()
+  })
+
+  it('shows the default Chinese pause reason on the public page when custom reason is blank', async () => {
+    window.history.replaceState({}, '', '/')
+    localStorage.setItem('mirrorproxy.locale', 'zh')
+    const json = (value: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(value), { status }))
+    vi.stubGlobal('fetch', vi.fn((input: string) => {
+      if (input === '/api/public-config') {
+        return json({
+          public_base_url: 'https://mirror.example.com',
+          enabled_proxies: ['npm'],
+          quota: { enabled: false, bidirectional_accounting: false, monthly_gb: 500, timezone: 'local', on_exceeded: 'stop_proxy', status: 'available' },
+          proxy_pause: { enabled: true, reason: '' },
+        })
+      }
+      if (input === '/api/sources') return json({ providers: [], targets: [], sources: [], templates: [] })
+      if (input === '/api/source-health') return json({ running: false, total: 0, healthy: 0, unhealthy: 0, disabled: 0, unknown: 0, last_checked_at: null, items: [] })
+      return json({ error: 'unauthorized' }, 401)
+    }))
+
+    render(<App />)
+    expect(await screen.findByText('代理服务已临时关闭')).toBeTruthy()
+    expect(screen.getByText('管理员已临时关闭代理功能，请稍后访问!')).toBeTruthy()
+    expect(screen.getByRole('dialog')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Close' })).toBeNull()
+    expect(screen.getByText('代理已关闭')).toBeTruthy()
+  })
+
+  it('shows a custom pause reason on the public page', async () => {
+    window.history.replaceState({}, '', '/')
+    localStorage.setItem('mirrorproxy.locale', 'zh')
+    const json = (value: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(value), { status }))
+    vi.stubGlobal('fetch', vi.fn((input: string) => {
+      if (input === '/api/public-config') {
+        return json({
+          public_base_url: 'https://mirror.example.com',
+          enabled_proxies: ['npm'],
+          quota: { enabled: false, bidirectional_accounting: false, monthly_gb: 500, timezone: 'local', on_exceeded: 'stop_proxy', status: 'available' },
+          proxy_pause: { enabled: true, reason: '正在升级上游链路，预计 15 分钟后恢复' },
+        })
+      }
+      if (input === '/api/sources') return json({ providers: [], targets: [], sources: [], templates: [] })
+      if (input === '/api/source-health') return json({ running: false, total: 0, healthy: 0, unhealthy: 0, disabled: 0, unknown: 0, last_checked_at: null, items: [] })
+      return json({ error: 'unauthorized' }, 401)
+    }))
+
+    render(<App />)
+    expect(await screen.findByText('正在升级上游链路，预计 15 分钟后恢复')).toBeTruthy()
+  })
+
+  it('resets billed traffic and toggles temporary proxy pause from the admin overview', async () => {
+    window.history.replaceState({}, '', '/admin')
+    localStorage.setItem('mirrorproxy.locale', 'zh')
+    let billedBytes = 1024 * 1024 * 1024
+    let pauseState = { enabled: false, reason: '' }
+    const resetCalls: number[] = []
+    const pauseCalls: Array<{ enabled: boolean; reason: string }> = []
+    const json = (value: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(value), { status }))
+    vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => {
+      if (input === '/admin/api/auth/session') return json({ username: 'admin', role: 'super_admin' })
+      if (input === '/admin/api/auth/passkey/options') return json({ enabled: false })
+      if (input === '/admin/api/auth/passkeys') return json([])
+      if (input === '/admin/api/config') return json({
+        public_base_url: 'https://mirror.example.com',
+        trusted_proxies: ['127.0.0.1'],
+        enabled_proxies: ['npm'],
+        quota: { enabled: true, bidirectional_accounting: true, monthly_gb: 500, timezone: 'local', on_exceeded: 'stop_proxy', request_event_retention_days: 30, default_user_monthly_gb: null },
+        proxy_pause: pauseState,
+        forward_client_authorization: false,
+        database_path: 'test.sqlite',
+        listen_addr: '127.0.0.1:3000',
+        upstreams: {},
+        timeout: { request_secs: 60 },
+        rate_limit: { enabled: false, requests_per_minute: 600 },
+        cache: { enabled: false, directory: 'cache', max_entry_mb: 8, max_total_mb: 64, default_ttl_secs: 60, max_ttl_secs: 300 },
+        geoip: { enabled: false, ipv4_path: '', ipv6_path: '' },
+      })
+      if (input === '/admin/api/stats') return json({
+        month: '2026-11',
+        request_count: 10,
+        response_bytes: billedBytes,
+        error_count: 0,
+        quota: { enabled: true, monthly_limit_bytes: 500 * 1024 * 1024 * 1024, remaining_bytes: 500 * 1024 * 1024 * 1024 - billedBytes, exceeded: false, timezone: 'local', on_exceeded: 'stop_proxy' },
+        daily: [],
+        targets: [],
+      })
+      if (input === '/admin/api/stats/reset-quota' && init?.method === 'POST') {
+        resetCalls.push(1)
+        billedBytes = 0
+        return json({ month: '2026-11', previous_response_bytes: 1024 * 1024 * 1024 })
+      }
+      if (input === '/admin/api/proxy-pause' && init?.method === 'PUT') {
+        const body = JSON.parse(String(init.body)) as { enabled: boolean; reason: string }
+        pauseCalls.push(body)
+        pauseState = body
+        return json(pauseState)
+      }
+      if (input === '/admin/api/source-health') return json({ running: false, total: 0, healthy: 0, unhealthy: 0, disabled: 0, unknown: 0, last_checked_at: null, items: [] })
+      if (input.startsWith('/admin/api/audit-log')) return json({ items: [], page: 1, per_page: 20, total: 0 })
+      return json({ error: 'not found' }, 404)
+    }))
+
+    render(<App />)
+    const resetButton = await screen.findByRole('button', { name: '重置计费流量' })
+    fireEvent.click(resetButton)
+    const confirmReset = await screen.findByRole('button', { name: '确认重置' })
+    fireEvent.click(confirmReset)
+    await waitFor(() => expect(resetCalls.length).toBe(1))
+
+    const pauseButton = screen.getByRole('button', { name: '临时关闭代理' })
+    fireEvent.click(pauseButton)
+    const reasonInput = await screen.findByPlaceholderText(/管理员已临时关闭代理功能，请稍后访问!/)
+    fireEvent.change(reasonInput, { target: { value: '临时维护中' } })
+    const confirmPause = screen.getByRole('button', { name: '确认关闭' })
+    fireEvent.click(confirmPause)
+
+    await waitFor(() => expect(pauseCalls).toEqual([{ enabled: true, reason: '临时维护中' }]))
+    expect((await screen.findAllByText('临时维护中')).length).toBeGreaterThan(0)
+  })
+})

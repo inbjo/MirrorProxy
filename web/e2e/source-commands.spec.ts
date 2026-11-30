@@ -72,7 +72,9 @@ test('keeps multiline source commands fully visible with occupying scrollbars', 
         }).toPass({ timeout: 5000 })
         await code.evaluate(element => { element.scrollLeft = element.scrollWidth })
         await manual.locator('.command-copy').click()
-        await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(await code.textContent())
+        const command = await code.textContent()
+        // Windows serializes text clipboard line breaks as CRLF.
+        await expect.poll(async () => (await page.evaluate(() => navigator.clipboard.readText())).replace(/\r\n/g, '\n')).toBe(command)
         await dialog.getByRole('button', { name: 'Close configuration' }).click()
         await expect(dialog).not.toBeVisible()
       }

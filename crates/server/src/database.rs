@@ -3331,6 +3331,46 @@ impl Database {
         Ok(())
     }
 
+    pub async fn reset_monthly_billed_traffic(
+        &self,
+        username: &str,
+        month: &str,
+    ) -> anyhow::Result<u64> {
+        let now = unix_timestamp();
+        let mut transaction = self.pool.begin().await?;
+        let previous: i64 =
+            sqlx::query_scalar("SELECT response_bytes FROM traffic_monthly WHERE month = ?")
+                .bind(month)
+                .fetch_optional(&mut *transaction)
+                .await?
+                .unwrap_or(0);
+        sqlx::query(
+            "UPDATE traffic_monthly SET response_bytes = 0, upstream_bytes = 0, quota_exceeded = 0 WHERE month = ?",
+        )
+        .bind(month)
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query("UPDATE user_traffic_monthly SET response_bytes = 0 WHERE month = ?")
+            .bind(month)
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query("UPDATE group_traffic_monthly SET response_bytes = 0 WHERE month = ?")
+            .bind(month)
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query(
+            "INSERT INTO config_audit_log (created_at, username, action, detail) VALUES (?, ?, ?, ?)",
+        )
+        .bind(now)
+        .bind(username)
+        .bind("reset monthly billed traffic")
+        .bind(format!("month={month}, previous_bytes={}", as_u64(previous)))
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        Ok(as_u64(previous))
+    }
+
     pub async fn monthly_quota_totals(&self, month: &str) -> anyhow::Result<(u64, u64)> {
         let (billed, reserved): (i64, i64) = sqlx::query_as(
             "SELECT response_bytes, reserved_bytes FROM traffic_monthly WHERE month = ?",

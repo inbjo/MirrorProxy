@@ -3024,7 +3024,7 @@ async fn registration_links_use_validated_request_origin_without_public_config()
 }
 
 #[tokio::test]
-async fn invitation_uses_request_origin_when_public_url_is_empty() {
+async fn invitation_requires_configured_public_url_and_uses_it_for_email_links() {
     let (state, credentials) = admin_test_state().await;
     let mut config = Config::default();
     config.public_base_url.clear();
@@ -3062,6 +3062,21 @@ async fn invitation_uses_request_origin_when_public_url_is_empty() {
             .unwrap(),
     );
 
+    let rejected = email::create_invitation(
+        headers.clone(),
+        State(state.clone()),
+        Json(email::CreateInvitationRequest {
+            email: "local@example.com".to_string(),
+            display_name: "Local User".to_string(),
+            expires_in_hours: 72,
+        }),
+    )
+    .await;
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    assert!(state.database.pending_outbox(10).await.unwrap().is_empty());
+
+    Arc::make_mut(&mut state.runtime.write().unwrap().config).public_base_url =
+        "https://mirror.example.com".to_string();
     let response = email::create_invitation(
         headers,
         State(state.clone()),
@@ -3076,13 +3091,14 @@ async fn invitation_uses_request_origin_when_public_url_is_empty() {
     let queued = state.database.pending_outbox(1).await.unwrap().remove(0);
     assert!(queued
         .body
-        .contains("http://127.0.0.1:3000/login?email=local%40example.com&token="));
+        .contains("https://mirror.example.com/login?email=local%40example.com&token="));
+    assert!(!queued.body.contains("127.0.0.1:3000"));
     let html = queued
         .html_body
         .expect("invitation email should include HTML");
-    assert!(
-        html.contains("<a href=\"http://127.0.0.1:3000/login?email=local%40example.com&amp;token=")
-    );
+    assert!(html.contains(
+        "<a href=\"https://mirror.example.com/login?email=local%40example.com&amp;token="
+    ));
     assert!(html.contains("This one-time invitation expires at"));
 }
 
@@ -5079,4 +5095,352 @@ async fn accepted_config_save_finishes_after_caller_cancellation() {
             .title,
         "Saved after disconnect"
     );
+}
+
+#[tokio::test]
+async fn email_login_and_invitations_require_configured_public_base_url_and_ignore_host_header() {
+    let (state, credentials) = admin_test_state().await;
+    let session = state
+        .database
+        .login(&credentials.username, &credentials.password)
+        .await
+        .unwrap()
+        .unwrap();
+    state
+        .database
+        .save_smtp_settings(
+            "admin",
+            &database::SmtpSettings {
+                enabled: true,
+                host: "smtp.example.com".to_string(),
+                port: 587,
+                security: "starttls".to_string(),
+                username: None,
+                password: None,
+                from_name: "MirrorProxy".to_string(),
+                from_address: "mirror@example.com".to_string(),
+            },
+            false,
+        )
+        .await
+        .unwrap();
+
+    // Unconfigured public_base_url: spoofed Host / X-Forwarded-Host must never be used.
+    let config = Config {
+        public_base_url: String::new(),
+        registration: config::RegistrationConfig {
+            mode: "open".to_string(),
+            ..config::RegistrationConfig::default()
+        },
+        ..Config::default()
+    };
+    state.runtime.write().unwrap().config = Arc::new(config);
+
+    let mut spoofed_headers = HeaderMap::new();
+    spoofed_headers.insert(header::HOST, "evil.example.com".parse().unwrap());
+    spoofed_headers.insert("x-forwarded-host", "evil.example.com".parse().unwrap());
+
+    let public = public_config(State(state.clone()), spoofed_headers.clone())
+        .await
+        .into_response();
+    let public_body = axum::body::to_bytes(public.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let public_json: serde_json::Value = serde_json::from_slice(&public_body).unwrap();
+    assert_eq!(public_json["registration"]["email_login_enabled"], false);
+
+    let response = email::request_email_login(
+        spoofed_headers.clone(),
+        State(state.clone()),
+        ConnectInfo("192.0.2.40:42000".parse().unwrap()),
+        Json(email::RequestEmailLogin {
+            email: "victim@example.com".to_string(),
+            invitation_token: None,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(state.database.pending_outbox(10).await.unwrap().is_empty());
+
+    let mut admin_headers = spoofed_headers.clone();
+    admin_headers.insert(
+        header::COOKIE,
+        format!("{ADMIN_SESSION_COOKIE}={}", session.token)
+            .parse()
+            .unwrap(),
+    );
+    let invite_response = email::create_invitation(
+        admin_headers,
+        State(state.clone()),
+        Json(email::CreateInvitationRequest {
+            email: "invitee@example.com".to_string(),
+            display_name: "Invitee".to_string(),
+            expires_in_hours: 24,
+        }),
+    )
+    .await;
+    assert_eq!(invite_response.status(), StatusCode::BAD_REQUEST);
+    assert!(state.database.pending_outbox(10).await.unwrap().is_empty());
+
+    // Configured public_base_url: links must always use the configured URL, never Host.
+    Arc::make_mut(&mut state.runtime.write().unwrap().config).public_base_url =
+        "https://mirror.example.com".to_string();
+    let response = email::request_email_login(
+        spoofed_headers,
+        State(state.clone()),
+        ConnectInfo("192.0.2.41:42000".parse().unwrap()),
+        Json(email::RequestEmailLogin {
+            email: "victim@example.com".to_string(),
+            invitation_token: None,
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+    let queued = state.database.pending_outbox(1).await.unwrap().remove(0);
+    assert!(queued.body.contains("https://mirror.example.com/login?"));
+    assert!(!queued.body.contains("evil.example.com"));
+    assert!(!queued
+        .html_body
+        .unwrap_or_default()
+        .contains("evil.example.com"));
+}
+
+#[tokio::test]
+async fn admin_reset_monthly_quota_clears_billed_traffic_and_unlocks_quota() {
+    let (state, credentials) = admin_test_state().await;
+    let session = state
+        .database
+        .login(&credentials.username, &credentials.password)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut config = Config::default();
+    config.quota.enabled = true;
+    config.quota.monthly_gb = 1;
+    state.runtime.write().unwrap().config = Arc::new(config.clone());
+    let (day, month) = quota_period(&config.quota.timezone);
+    let location = geoip::GeoLocation::default();
+    state
+        .database
+        .record_proxy_response(database::ProxyTrafficRecord {
+            day: &day,
+            month: &month,
+            target_code: "npm",
+            method: "GET",
+            path: "/npm/pkg",
+            status_code: 200,
+            response_bytes: 2 * 1024 * 1024 * 1024,
+            delivered_response_bytes: 2 * 1024 * 1024 * 1024,
+            stream_error: false,
+            reserved_bytes: 0,
+            user_id: None,
+            group_id: None,
+            location: &location,
+        })
+        .await
+        .unwrap();
+    state
+        .database
+        .mark_month_quota_exceeded(&month)
+        .await
+        .unwrap();
+    assert_eq!(
+        public_quota_status(&state.database, &config, &month).await,
+        "exhausted"
+    );
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::COOKIE,
+        format!("{ADMIN_SESSION_COOKIE}={}", session.token)
+            .parse()
+            .unwrap(),
+    );
+    let response = admin_reset_monthly_quota(headers.clone(), State(state.clone())).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let payload: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(payload["month"], month);
+    assert_eq!(
+        payload["previous_response_bytes"],
+        2u64 * 1024 * 1024 * 1024
+    );
+
+    assert_eq!(
+        public_quota_status(&state.database, &config, &month).await,
+        "available"
+    );
+    let stats_response = admin_stats(headers, State(state.clone())).await;
+    let stats_body = axum::body::to_bytes(stats_response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let stats_json: serde_json::Value = serde_json::from_slice(&stats_body).unwrap();
+    assert_eq!(stats_json["response_bytes"], 0);
+    assert_eq!(stats_json["quota"]["exceeded"], false);
+}
+
+#[tokio::test]
+async fn admin_proxy_pause_blocks_all_proxy_routes_and_exposes_reason_publicly() {
+    let db_path = std::env::temp_dir().join(format!(
+        "mirrorproxy-pause-{}.sqlite3",
+        uuid::Uuid::new_v4()
+    ));
+    let config = Config {
+        database_path: db_path.display().to_string(),
+        doh: config::DohConfig {
+            enabled: true,
+            ..config::DohConfig::default()
+        },
+        download: download::DownloadConfig {
+            enabled: true,
+            ..download::DownloadConfig::default()
+        },
+        ..Config::default()
+    };
+    let app = build_application(config).await.unwrap();
+    let password = uuid::Uuid::new_v4().to_string();
+    app.state
+        .database
+        .create_admin("system", "pause-tester", &password, "super_admin")
+        .await
+        .unwrap();
+    let session = app
+        .state
+        .database
+        .login("pause-tester", &password)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::COOKIE,
+        format!("{ADMIN_SESSION_COOKIE}={}", session.token)
+            .parse()
+            .unwrap(),
+    );
+
+    // Pause without custom reason -> default message used.
+    let response = admin_update_proxy_pause(
+        headers.clone(),
+        State(app.state.clone()),
+        Json(UpdateProxyPauseRequest {
+            enabled: true,
+            reason: "   ".to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    for proxy_uri in [
+        "/npm/react",
+        "/pypi/simple/pip/",
+        "/v2/",
+        "/dns-query",
+        "/api/download?url=https%3A%2F%2Fexample.com%2Fa",
+        "/api/download/check?url=https%3A%2F%2Fexample.com%2Fa",
+    ] {
+        let res = app
+            .router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(proxy_uri)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            res.status(),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "expected {proxy_uri} to be blocked while paused"
+        );
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["code"], "proxy_paused");
+        assert_eq!(json["error"], config::DEFAULT_PROXY_PAUSE_REASON);
+    }
+
+    // Control plane and public status endpoints stay accessible.
+    let health = app
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/healthz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(health.status(), StatusCode::OK);
+
+    // Custom reason propagates to both proxy responses and /api/public-config.
+    let response = admin_update_proxy_pause(
+        headers.clone(),
+        State(app.state.clone()),
+        Json(UpdateProxyPauseRequest {
+            enabled: true,
+            reason: "系统升级维护中，预计 10 分钟恢复".to_string(),
+        }),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+
+    let public = app
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/public-config")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let public_body = axum::body::to_bytes(public.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let public_json: serde_json::Value = serde_json::from_slice(&public_body).unwrap();
+    assert_eq!(public_json["proxy_pause"]["enabled"], true);
+    assert_eq!(
+        public_json["proxy_pause"]["reason"],
+        "系统升级维护中，预计 10 分钟恢复"
+    );
+
+    let blocked = app
+        .router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/npm/react")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let blocked_body = axum::body::to_bytes(blocked.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let blocked_json: serde_json::Value = serde_json::from_slice(&blocked_body).unwrap();
+    assert_eq!(blocked_json["error"], "系统升级维护中，预计 10 分钟恢复");
+
+    // Resume proxy service.
+    let resumed = admin_update_proxy_pause(
+        headers,
+        State(app.state.clone()),
+        Json(UpdateProxyPauseRequest {
+            enabled: false,
+            reason: String::new(),
+        }),
+    )
+    .await;
+    assert_eq!(resumed.status(), StatusCode::OK);
+    assert!(!app.state.config().proxy_pause.enabled);
+    let _ = std::fs::remove_file(&db_path);
 }
