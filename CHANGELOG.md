@@ -8,7 +8,7 @@ follow semantic versioning.
 ## [1.8.2] - 2026-11-30
 
 - Require a configured public base URL for invitation and email login links.
-  Thanks to the reporter of [GHSA-26jx-673j-9mgv](https://github.com/inbjo/MirrorProxy/security/advisories/GHSA-26jx-673j-9mgv).
+  Thanks to @lml20000827 for reporting [GHSA-26jx-673j-9mgv](https://github.com/inbjo/MirrorProxy/security/advisories/GHSA-26jx-673j-9mgv).
 - Update OpenID Connect dependencies to resolve RUSTSEC-2026-0387 and RUSTSEC-2026-0620.
 - Let administrators reset the current month's billed traffic and pause or resume proxy service.
 
