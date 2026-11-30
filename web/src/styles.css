@@ -444,11 +444,13 @@ html, .config-modal .ant-modal-body, .config-option code { scrollbar-width: thin
 .admin-console .console-overview .console-section-head {
   margin: 0;
   padding: 20px 24px;
+  flex-wrap: wrap;
   align-items: center;
   background: var(--panel-strong);
   border: 1px solid var(--line);
   border-radius: 12px;
 }
+.admin-console .console-overview .console-section-head > div { min-width: 0; }
 .admin-console .console-overview .ant-alert { align-items: center; }
 .admin-console .console-overview .console-metrics { margin-bottom: 0; }
 .admin-console .console-overview .console-section-head h3 { margin-bottom: 4px; }
