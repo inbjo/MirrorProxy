@@ -5300,20 +5300,16 @@ async fn admin_proxy_pause_blocks_all_proxy_routes_and_exposes_reason_publicly()
         ..Config::default()
     };
     let app = build_application(config).await.unwrap();
+    let password = uuid::Uuid::new_v4().to_string();
     app.state
         .database
-        .create_admin(
-            "system",
-            "pause-tester",
-            "PauseTesterPass123!",
-            "super_admin",
-        )
+        .create_admin("system", "pause-tester", &password, "super_admin")
         .await
         .unwrap();
     let session = app
         .state
         .database
-        .login("pause-tester", "PauseTesterPass123!")
+        .login("pause-tester", &password)
         .await
         .unwrap()
         .unwrap();
