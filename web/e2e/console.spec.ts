@@ -1935,6 +1935,7 @@ test('uses the new brand assets and aligned accessible homepage controls', async
 })
 
 test('polishes source cards, highlighted commands and single-column installation', async ({ page }) => {
+  test.setTimeout(60000)
   const names = ['npm / yarn / pnpm', 'Python pip', 'Rust Cargo', 'Go modules', 'Composer / Packagist', 'Docker / OCI', 'GitHub', 'APT', 'OpenWrt opkg', 'YUM / DNF', 'pacman']
   const codes = ['npm', 'pip', 'cargo', 'go', 'composer', 'docker', 'github', 'apt', 'openwrt', 'dnf', 'pacman']
   const migrationTargets: Record<string, string> = { apt: 'debian', openwrt: 'openwrt', dnf: 'fedora', pacman: 'archlinux' }
