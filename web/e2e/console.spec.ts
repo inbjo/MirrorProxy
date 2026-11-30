@@ -473,7 +473,7 @@ test('signs in and saves an updated runtime configuration', async ({ page }) => 
   })
   for (const width of [1280, 390, 320]) {
     await page.setViewportSize({ width, height: 900 })
-    expect(await deleteDimensions()).toEqual({ height: 44, width: 44, aligned: true, fitsCell: true })
+    await expect.poll(deleteDimensions).toEqual({ height: 44, width: 44, aligned: true, fitsCell: true })
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
   }
   await page.setViewportSize({ width: 1280, height: 720 })
