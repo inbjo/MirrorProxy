@@ -199,6 +199,11 @@ pub(crate) async fn create_invitation(
     {
         return bad_request_response("invalid invitation fields".to_string());
     }
+    let Some(base_url) = state.configured_public_base_url() else {
+        return bad_request_response(
+            "public_base_url must be configured before sending email invitations".to_string(),
+        );
+    };
     let token = random_token(48);
     let expires_at = now() + i64::from(request.expires_in_hours) * 60 * 60;
     let id = match state
@@ -212,7 +217,7 @@ pub(crate) async fn create_invitation(
             return internal_error_response();
         }
     };
-    let link = match login_link(&state.public_base_url(&headers), &email, "token", &token) {
+    let link = match login_link(&base_url, &email, "token", &token) {
         Ok(link) => link,
         Err(error) => {
             tracing::error!(%error, "failed to build invitation URL");
@@ -262,6 +267,11 @@ pub(crate) async fn resend_invitation(
         Ok(identity) => identity,
         Err(response) => return response,
     };
+    let Some(base_url) = state.configured_public_base_url() else {
+        return bad_request_response(
+            "public_base_url must be configured before sending email invitations".to_string(),
+        );
+    };
     let token = random_token(48);
     let invitation = match state
         .database
@@ -281,12 +291,7 @@ pub(crate) async fn resend_invitation(
             return internal_error_response();
         }
     };
-    let link = match login_link(
-        &state.public_base_url(&headers),
-        &invitation.email,
-        "token",
-        &token,
-    ) {
+    let link = match login_link(&base_url, &invitation.email, "token", &token) {
         Ok(link) => link,
         Err(error) => {
             tracing::error!(%error, "failed to build invitation URL");
@@ -313,6 +318,9 @@ pub(crate) async fn request_email_login(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Json(request): Json<RequestEmailLogin>,
 ) -> Response {
+    let Some(base_url) = state.configured_public_base_url() else {
+        return service_unavailable("public_base_url must be configured for email login");
+    };
     let email = request.email.trim().to_ascii_lowercase();
     if !valid_user_email(&email) {
         return StatusCode::ACCEPTED.into_response();
@@ -374,7 +382,7 @@ pub(crate) async fn request_email_login(
         tracing::error!(%error, "failed to store email login token");
         return internal_error_response();
     }
-    let link = match login_link(&state.public_base_url(&headers), &email, "token", &token) {
+    let link = match login_link(&base_url, &email, "token", &token) {
         Ok(link) => link,
         Err(error) => {
             tracing::error!(%error, "failed to build email login URL");

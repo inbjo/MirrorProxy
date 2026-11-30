@@ -11,8 +11,9 @@ import { useConfirmDialog } from '../confirm-dialog'
 import { byteLabel } from '../formatting'
 import { OperationToast } from '../operation-toast'
 import { AdminConnectionNotice, csrfErrorMessage } from '../connection-notice'
+import { DEFAULT_PROXY_PAUSE_REASON_EN, DEFAULT_PROXY_PAUSE_REASON_ZH, effectiveProxyPauseReason } from '../components/public-quota-notice'
 import * as React from 'react'
-import { Activity, Download, Globe2, Gauge, LayoutDashboard, Mail, Palette, ScrollText, Settings2, UsersRound, CheckCircle2, ChartNoAxesCombined, CircleAlert, Languages, RefreshCw, LogIn, LogOut, KeyRound, Save, ShieldCheck, ShieldBan } from 'lucide-react'
+import { Activity, Download, Globe2, Gauge, LayoutDashboard, Mail, Palette, ScrollText, Settings2, UsersRound, CheckCircle2, CircleAlert, Languages, RefreshCw, LogIn, LogOut, KeyRound, Save, ShieldCheck, ShieldBan } from 'lucide-react'
 import { readStoredPreference } from '../preferences'
 import { CacheOperations } from '../v13-operations'
 import { type Locale, type Theme, type AdminIdentity, type AdminConfig, type AdminStats, type SourceHealthReport, type AuditLogEntry, type AdminNotice, type AdminPasskey } from '../types'
@@ -180,6 +181,10 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
   const [error, setError] = React.useState<string | null>(null)
   const [notice, setNotice] = React.useState<AdminNotice | null>(null)
   const [saving, setSaving] = React.useState(false)
+  const [resettingQuota, setResettingQuota] = React.useState(false)
+  const [proxyPauseModalOpen, setProxyPauseModalOpen] = React.useState(false)
+  const [proxyPauseReason, setProxyPauseReason] = React.useState('')
+  const [proxyPauseBusy, setProxyPauseBusy] = React.useState(false)
   const [passwordBusy, setPasswordBusy] = React.useState(false)
   const [usernameBusy, setUsernameBusy] = React.useState(false)
   const [newUsername, setNewUsername] = React.useState('')
@@ -229,6 +234,7 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
       metrics: config.metrics ?? { local_only: true },
       alerts: config.alerts ?? { enabled: false, webhook_url: '', has_webhook_url: false, email_enabled: false, email_recipients: [], quota_percent: 80, source_failures: 3, cooldown_secs: 3600 },
       user_access: config.user_access ?? { base_domain: '', mode: 'public', infrastructure_ready: false, routing_id_min_length: 12, routing_rotation_cooldown_hours: 24 },
+      proxy_pause: config.proxy_pause ?? { enabled: false, reason: '' },
       registration: config.registration ?? { mode: 'invite_only', allowed_email_domains: [], email_token_ttl_minutes: 10 },
       webauthn: config.webauthn ?? { enabled: false, rp_id: '', rp_origin: '', rp_name: 'MirrorProxy', require_passkey: false, break_glass_username: 'admin' },
     }
@@ -244,6 +250,89 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
     const response = await request('/admin/api/stats')
     if (!response.ok) throw new Error('stats unavailable')
     setStats(await response.json() as AdminStats)
+  }
+
+  const resetMonthlyQuota = async () => {
+    const zh = locale === 'zh'
+    if (!await confirmAction({
+      locale,
+      title: zh ? '重置当月计费流量' : 'Reset monthly billed traffic',
+      message: zh
+        ? '此操作会将当月全局、用户及计费组的已计费流量归零并解除超限暂停状态（不影响历史日统计和地域报表）。确定继续吗？'
+        : 'This resets billed traffic for the current month across global, user, and group quotas and clears any quota pause state (daily and regional analytics are preserved). Continue?',
+      confirmLabel: zh ? '确认重置' : 'Reset traffic',
+      tone: 'danger',
+    })) return
+    setResettingQuota(true)
+    setError(null)
+    try {
+      const response = await request('/admin/api/stats/reset-quota', { method: 'POST' })
+      if (!response.ok) {
+        const reason = await responseError(response)
+        setError(adminConfigErrorMessage(reason, response.status, locale, zh ? '重置计费流量失败。' : 'Failed to reset billed traffic.'))
+        return
+      }
+      await refreshStats()
+      setNotice({
+        tone: 'success',
+        title: zh ? '计费流量已重置' : 'Billed traffic reset',
+        message: zh ? '当月计费流量已归零，配额状态已更新。' : 'Monthly billed traffic has been reset and quota status updated.',
+      })
+    } finally {
+      setResettingQuota(false)
+    }
+  }
+
+  const submitProxyPause = async (enabled: boolean, reason = '') => {
+    const zh = locale === 'zh'
+    setProxyPauseBusy(true)
+    setError(null)
+    try {
+      const response = await request('/admin/api/proxy-pause', {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ enabled, reason: enabled ? reason.trim() : '' }),
+      })
+      if (!response.ok) {
+        const detail = await responseError(response)
+        setError(adminConfigErrorMessage(detail, response.status, locale, zh ? '更新代理开关状态失败。' : 'Failed to update proxy status.'))
+        return
+      }
+      const updated = await response.json() as { enabled: boolean; reason: string }
+      const nextEtag = response.headers?.get('etag')
+      if (nextEtag) revision.current = nextEtag
+      setDraft((current) => current ? { ...current, proxy_pause: updated } : current)
+      setSavedDraft((current) => current ? { ...current, proxy_pause: updated } : current)
+      setProxyPauseModalOpen(false)
+      setProxyPauseReason('')
+      setNotice({
+        tone: 'success',
+        title: enabled
+          ? (zh ? '已临时关闭代理功能' : 'Proxy service disabled')
+          : (zh ? '已恢复代理功能' : 'Proxy service resumed'),
+        message: enabled
+          ? effectiveProxyPauseReason(updated, locale)
+          : (zh ? '所有代理服务已恢复正常访问。' : 'All proxy services are available again.'),
+      })
+    } finally {
+      setProxyPauseBusy(false)
+    }
+  }
+
+  const toggleProxyPause = async () => {
+    const zh = locale === 'zh'
+    if (draft?.proxy_pause?.enabled) {
+      if (!await confirmAction({
+        locale,
+        title: zh ? '恢复代理服务' : 'Resume proxy service',
+        message: zh ? '确定恢复所有代理功能并移除前台维护提示吗？' : 'Resume all proxy services and clear the public maintenance banner?',
+        confirmLabel: zh ? '恢复代理' : 'Resume proxy',
+      })) return
+      await submitProxyPause(false)
+      return
+    }
+    setProxyPauseReason('')
+    setProxyPauseModalOpen(true)
   }
   const reloadConfig = async () => {
     if (changedSections.length && !await confirmAction({ locale, title: locale === 'zh' ? '重新加载配置' : 'Reload configuration', message: locale === 'zh' ? '将丢弃未保存的修改并加载最新配置。' : 'Discard unsaved changes and load the latest configuration?' })) return
@@ -605,8 +694,8 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
             if (activeTab === 'advanced' && advancedTab === 'network') configure()
             else leaveAdvancedTab(configure)
           }} />
-        {activeTab === 'overview' ? <section className="admin-tab-panel console-overview"><div className="console-section-head"><div><h3>{text.overview}</h3><p>{stats.month} · {stats.quota.timezone}</p></div></div>
-          {stats.quota.exceeded ? <div className="quota-alert"><ChartNoAxesCombined size={18} /> {text.quotaStopped}</div> : null}
+        {activeTab === 'overview' ? <section className="admin-tab-panel console-overview"><div className="console-section-head"><div><h3>{text.overview}</h3><p>{stats.month} · {stats.quota.timezone}</p></div><Space wrap><Action disabled={resettingQuota} onClick={() => { void resetMonthlyQuota() }}>{locale === 'zh' ? (resettingQuota ? '重置中…' : '重置计费流量') : (resettingQuota ? 'Resetting…' : 'Reset billed traffic')}</Action><Action className={draft.proxy_pause?.enabled ? 'primary-button' : 'danger-button'} disabled={proxyPauseBusy} onClick={() => { void toggleProxyPause() }}>{draft.proxy_pause?.enabled ? (locale === 'zh' ? '恢复代理服务' : 'Resume proxy') : (locale === 'zh' ? '临时关闭代理' : 'Disable proxy')}</Action></Space></div>
+          {draft.proxy_pause?.enabled ? <Alert type="error" showIcon title={locale === 'zh' ? '代理功能已临时关闭（前台同步显示中）' : 'Proxy services are temporarily disabled (shown publicly)'} description={effectiveProxyPauseReason(draft.proxy_pause, locale)} action={<Button type="primary" loading={proxyPauseBusy} onClick={() => { void toggleProxyPause() }}>{locale === 'zh' ? '恢复代理服务' : 'Resume proxy'}</Button>} /> : stats.quota.exceeded ? <Alert type="error" showIcon title={locale === 'zh' ? `${text.quotaStopped}（前台同步显示中）` : `${text.quotaStopped} (shown publicly)`} description={locale === 'zh' ? '当月计费流量已达到上限，代理请求已暂停。可点击右侧按钮手动重置计费流量以恢复服务。' : 'Monthly billed traffic has reached the limit and proxy requests are paused. Reset billed traffic to resume service.'} action={<Button type="primary" loading={resettingQuota} onClick={() => { void resetMonthlyQuota() }}>{locale === 'zh' ? '重置计费流量' : 'Reset billed traffic'}</Button>} /> : null}
           <div className="console-metrics"><ConsoleMetric label={draft.quota.bidirectional_accounting ? text.billed : text.sent} value={byteLabel(stats.response_bytes)} /><ConsoleMetric label={text.remaining} value={stats.quota.enabled ? byteLabel(stats.quota.remaining_bytes) : '∞'} /><ConsoleMetric label={text.requests} value={stats.request_count.toLocaleString()} /><ConsoleMetric label={text.errors} value={stats.error_count.toLocaleString()} /></div>
           <div className="stats-columns"><ProCard title={text.top}>{stats.targets.length ? stats.targets.map((target) => <div className="stat-row" key={target.target_code}><span>{target.target_code}</span><strong>{byteLabel(target.response_bytes)}</strong><small>{target.request_count} {text.requestLabel}</small></div>) : <p className="empty-stat">{text.noData}</p>}</ProCard><ProCard title={text.daily}>{stats.daily.length ? stats.daily.slice(-8).map((day) => <div className="stat-row" key={`${day.day}-${day.target_code}`}><span>{day.day.slice(5)} · {day.target_code}</span><strong>{byteLabel(day.response_bytes)}</strong><small>{day.error_count} {text.errorLabel}</small></div>) : <p className="empty-stat">{text.noData}</p>}</ProCard></div>
         </section> : null}
@@ -748,6 +837,28 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
             <Button key="save" type="primary" disabled={Boolean(activeScope && configConflict)} loading={savingAndSwitching} onClick={() => { void saveAndNavigate() }}>{locale === 'zh' ? '保存并切换' : 'Save and switch'}</Button>,
           ]}>
           <p>{locale === 'zh' ? '切换前可以保存当前标签，也可以保留草稿，稍后回来继续编辑。' : 'Save this tab before switching, or keep its draft to finish editing later.'}</p>
+        </Modal>
+        <Modal
+          open={proxyPauseModalOpen}
+          title={locale === 'zh' ? '临时关闭代理功能' : 'Temporarily disable proxy'}
+          onCancel={() => { if (!proxyPauseBusy) setProxyPauseModalOpen(false) }}
+          onOk={() => { void submitProxyPause(true, proxyPauseReason) }}
+          okText={locale === 'zh' ? '确认关闭' : 'Disable proxy'}
+          okButtonProps={{ danger: true, loading: proxyPauseBusy }}
+          cancelText={locale === 'zh' ? '取消' : 'Cancel'}
+          cancelButtonProps={{ disabled: proxyPauseBusy }}
+        >
+          <p>{locale === 'zh' ? '关闭后将禁用所有代理功能并在前台页面同步展示原因；管理后台仍可正常访问。' : 'Disabling proxy services blocks all proxy traffic and displays the notice on the public page. The admin console remains accessible.'}</p>
+          <label style={{ display: 'grid', gap: 6, marginTop: 12 }}>
+            <span>{locale === 'zh' ? '关闭原因（可选）' : 'Reason (optional)'}</span>
+            <TextArea
+              rows={3}
+              maxLength={500}
+              value={proxyPauseReason}
+              onChange={(event) => setProxyPauseReason(event.target.value)}
+              placeholder={locale === 'zh' ? `留空将默认显示：${DEFAULT_PROXY_PAUSE_REASON_ZH}` : `Leave blank to show: ${DEFAULT_PROXY_PAUSE_REASON_EN}`}
+            />
+          </label>
         </Modal>
       </PageContainer></ProLayout> : null}
     </section>

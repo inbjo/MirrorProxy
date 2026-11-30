@@ -83,9 +83,10 @@ pub(super) async fn update_admin_config_inner(
     {
         next_config.outbound_proxy.password = current.outbound_proxy.password.clone();
     }
-    // ACME settings use a dedicated super-admin endpoint so secrets never pass
-    // through the general runtime configuration API.
+    // ACME settings and temporary proxy pause use dedicated endpoints so
+    // general runtime configuration saves never overwrite them.
     next_config.acme = current.acme.clone();
+    next_config.proxy_pause = current.proxy_pause.clone();
     if next_config.alerts.enabled && next_config.alerts.email_enabled {
         match state.database.smtp_settings().await {
             Ok(Some(settings)) if settings.enabled => {}

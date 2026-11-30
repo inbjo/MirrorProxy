@@ -8,6 +8,8 @@ export type AdminNotice = { tone: 'error' | 'success'; title: string; message: s
 
 export type SiteSettings = { title: string; description: string; keywords: string[]; icon_url: string; footer_text: string }
 
+export type ProxyPauseConfig = { enabled: boolean; reason: string }
+
 export type PublicConfig = {
   doh?: { enabled: boolean }
   public_base_url: string
@@ -22,6 +24,7 @@ export type PublicConfig = {
     month?: string
     status?: 'available' | 'exhausted' | 'reserved' | 'unavailable'
   }
+  proxy_pause?: ProxyPauseConfig
   user_access?: { enabled: boolean; mode: string }
   registration?: {
     mode: 'invite_only' | 'domain_allowlist' | 'open' | 'disabled'

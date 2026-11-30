@@ -55,6 +55,8 @@ pub struct Config {
     #[serde(default)]
     pub quota: QuotaConfig,
     #[serde(default)]
+    pub proxy_pause: ProxyPauseConfig,
+    #[serde(default)]
     pub download: crate::download::DownloadConfig,
     #[serde(default)]
     pub alerts: AlertConfig,
@@ -79,6 +81,27 @@ pub struct Config {
     /// snapshots. They must remain in the service TOML, not in the admin console.
     #[serde(default, skip_serializing)]
     pub upstream_auth: BTreeMap<String, UpstreamAuth>,
+}
+
+pub const DEFAULT_PROXY_PAUSE_REASON: &str = "管理员已临时关闭代理功能，请稍后访问!";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProxyPauseConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub reason: String,
+}
+
+impl ProxyPauseConfig {
+    pub fn effective_reason(&self) -> &str {
+        let trimmed = self.reason.trim();
+        if trimmed.is_empty() {
+            DEFAULT_PROXY_PAUSE_REASON
+        } else {
+            trimmed
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1144,6 +1167,9 @@ impl Config {
         if !self.public_base_url.is_empty() {
             validate_http_url("public_base_url", &self.public_base_url)?;
         }
+        if self.proxy_pause.reason.chars().count() > 500 {
+            anyhow::bail!("proxy_pause.reason must be at most 500 characters");
+        }
         self.site.validate()?;
         for proxy in &self.trusted_proxies {
             parse_trusted_proxy(proxy).map_err(|error| {
@@ -1565,6 +1591,7 @@ impl Default for Config {
             geoip: GeoIpConfig::default(),
             acme: AcmeConfig::default(),
             quota: QuotaConfig::default(),
+            proxy_pause: ProxyPauseConfig::default(),
             download: crate::download::DownloadConfig::default(),
             alerts: AlertConfig::default(),
             user_access: UserAccessConfig::default(),
