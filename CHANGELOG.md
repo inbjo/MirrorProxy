@@ -5,6 +5,13 @@ follow semantic versioning.
 
 ## [Unreleased]
 
+## [1.8.2] - 2026-11-30
+
+- Require a configured public base URL for invitation and email login links.
+  Thanks to the reporter of [GHSA-26jx-673j-9mgv](https://github.com/inbjo/MirrorProxy/security/advisories/GHSA-26jx-673j-9mgv).
+- Update OpenID Connect dependencies to resolve RUSTSEC-2026-0387 and RUSTSEC-2026-0620.
+- Let administrators reset the current month's billed traffic and pause or resume proxy service.
+
 ## [1.8.1] - 2026-11-25
 
 - Organize advanced settings into independently saved tabs and preserve drafts
@@ -542,3 +549,4 @@ Multi-instance clustering and high availability are intentionally outside the
 [1.6.0]: https://github.com/inbjo/MirrorProxy/compare/v1.5.0...v1.6.0
 [1.8.0]: https://github.com/inbjo/MirrorProxy/compare/v1.7.3...v1.8.0
 [1.8.1]: https://github.com/inbjo/MirrorProxy/compare/v1.8.0...v1.8.1
+[1.8.2]: https://github.com/inbjo/MirrorProxy/compare/v1.8.1...v1.8.2
