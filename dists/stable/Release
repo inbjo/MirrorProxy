@@ -1,0 +1,32 @@
+Architectures: amd64 arm64
+Codename: stable
+Components: main
+Date: Tue, 01 Dec 2026 09:16:53 +0000
+Description: MirrorProxy client packages
+Label: MirrorProxy
+Origin: MirrorProxy
+Suite: stable
+MD5Sum:
+ 2ba3a10b31bdf7fb88431f1fe783b2e2              193 Release
+ 17979d7b199913e83669bf7f5d30ef65              655 main/binary-amd64/Packages
+ b4f860e1f08a51d6c4c189a84c185ad9              448 main/binary-amd64/Packages.gz
+ 352a2960db4b09ffc394522495a9b093              655 main/binary-arm64/Packages
+ fe07db6d8cc1ac2eff2117517487f3fd              448 main/binary-arm64/Packages.gz
+SHA1:
+ 5700ea9902fd9b9456b9a78fa6a97fc1a1aca347              193 Release
+ c62236523e608a19da7157597b4b951527603b46              655 main/binary-amd64/Packages
+ 597415813825b9a7f5ef356566417132eef5255f              448 main/binary-amd64/Packages.gz
+ 3b7fdb948ebf56c14846cc05a186c0d37215f88d              655 main/binary-arm64/Packages
+ d2c647be3835f3c8cb5d7d79743db80a61a01bd3              448 main/binary-arm64/Packages.gz
+SHA256:
+ 72e19694e84fc48c8b790a9760c6817b46eba33923cebe93f139e26c662b651b              193 Release
+ b9f91e8e77f2e4b7d23c27024af0d19eb07a2a98607ac6eeddccd1dfd2b756bf              655 main/binary-amd64/Packages
+ e12d793f13bacb2b92d7806fc359dd1d2b05bbcbbfe25c0d2e75e3f05effa4b8              448 main/binary-amd64/Packages.gz
+ 7e40685115e933add56d14a61354337d0e244d70854463a14b83c87d94a5b640              655 main/binary-arm64/Packages
+ f011d00d4f603fc1d3881e34ba11c75f1038dcd146ab0a7d45a2a7798fd53a39              448 main/binary-arm64/Packages.gz
+SHA512:
+ 39b654fdb96a933fad5de57f2c0806e0a214a2c719f76cafef783812a649911d14b774b8044f37b2298cdec564b20edf4def82b3f2f65fc3a0c30bcd80a6da31              193 Release
+ ae40efdeaf33ff82c38a6ab8d50d62b7318fe1e15f3ea72fc3a6bc2574836616f7c8197e6e52acbac8d84c738111ff344d8a88d98290e057291cff4f25479cc4              655 main/binary-amd64/Packages
+ cd1bdda7e1ee3080a4c57744d4cf7df26940b67a3afeabce1173cc3c30a647432916ec8d431f06796fd49068f390663d0897ff3670ee9381dc1d0e9c8ff58fe9              448 main/binary-amd64/Packages.gz
+ 50e5da249ef645b7810f61e3833cdec1669e313250c1b45a3bc09e89b28004ca16888f186ad4ec915413d9fd2fda4f1cd90441c3ff4349ae204baa3fadc98bec              655 main/binary-arm64/Packages
+ 9756375dfead844d71301648577d940eb7027ba2fd767766344af83ab30323d594e8be87bdbdeef5a58efe62d6b71ee067ec5d78fb92549cf3793ecf991a7863              448 main/binary-arm64/Packages.gz
