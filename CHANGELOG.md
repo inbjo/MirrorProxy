@@ -5,6 +5,14 @@ follow semantic versioning.
 
 ## [Unreleased]
 
+## [1.8.3] - 2026-12-01
+
+- Bound HTTP method labels in Prometheus metrics to prevent unbounded label cardinality and memory exhaustion from arbitrary request methods. Thanks to @lml20000827 for reporting [GHSA-vh4g-fm5v-w9qf](https://github.com/inbjo/MirrorProxy/security/advisories/GHSA-vh4g-fm5v-w9qf).
+- Isolate all proxied responses with a sandboxed Content Security Policy, strip upstream `Set-Cookie` and `Clear-Site-Data` headers on proxy routes, restrict Pub storage downloads to official `pub-packages/packages/*.tar.gz` archives served as attachments, and validate all OCI suffix path segments.
+- Enforce bounded metadata reads across PyPI, npm, Composer, NuGet, Pub, OCI bearer token, and GeoIP update responses, streaming responses that do not require rewriting.
+- Harden authentication and control-plane endpoints: resolve real client IPs for `/api/admin/login` and email login rate limiting, bound `AdminLoginRateLimiter` memory, rate-limit Passkey login with per-IP discoverable challenge caps, require CSRF-protected `POST` and callback session verification for OAuth account linking, enforce same-origin and `registration.mode` checks on email verification, redact `UpstreamAuth` in `Debug` output, and harden alert webhooks and SSRF/DNS checks.
+- Fetch release `.sha256` checksums directly from GitHub when using `--mirror`/`-Mirror` in Unix and PowerShell installers, harden DEB/RPM `/etc/mirrorproxy/config.toml` permissions to `0600` and APT GPG signing passphrase handling, resolve web npm audit advisories (`cross-spawn`, `react-router`, `glob`), and harden release CI workflows.
+
 ## [1.8.2] - 2026-11-30
 
 - Require a configured public base URL for invitation and email login links.
