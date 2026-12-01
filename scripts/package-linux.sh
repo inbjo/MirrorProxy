@@ -21,8 +21,9 @@ if [[ "$arch" == "x86_64" ]]; then deb_arch="amd64"; fi
 if [[ "$arch" == "aarch64" ]]; then deb_arch="arm64"; fi
 
 install -Dm755 "$binary" "$package_root/deb/usr/bin/mirrorproxy-server"
-install -Dm644 config.example.toml "$package_root/deb/etc/mirrorproxy/config.toml"
+install -Dm600 config.example.toml "$package_root/deb/etc/mirrorproxy/config.toml"
 mkdir -p "$package_root/deb/DEBIAN"
+printf '/etc/mirrorproxy/config.toml\n' >"$package_root/deb/DEBIAN/conffiles"
 cat >"$package_root/deb/DEBIAN/control" <<EOF
 Package: mirrorproxy-server
 Version: $version
@@ -36,7 +37,7 @@ dpkg-deb --build --root-owner-group "$package_root/deb" "$output_dir/mirrorproxy
 
 mkdir -p "$package_root/rpmroot/usr/bin" "$package_root/rpmroot/etc/mirrorproxy" "$package_root/rpmbuild"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
 install -m755 "$binary" "$package_root/rpmroot/usr/bin/mirrorproxy-server"
-install -m644 config.example.toml "$package_root/rpmroot/etc/mirrorproxy/config.toml"
+install -m600 config.example.toml "$package_root/rpmroot/etc/mirrorproxy/config.toml"
 tar -C "$package_root/rpmroot" -czf "$package_root/rpmbuild/SOURCES/mirrorproxy-server.tar.gz" .
 cat >"$package_root/rpmbuild/SPECS/mirrorproxy-server.spec" <<EOF
 Name: mirrorproxy-server
@@ -57,7 +58,7 @@ mkdir -p %{buildroot}
 cp -a . %{buildroot}/
 %files
 %attr(0755,root,root) /usr/bin/mirrorproxy-server
-%config(noreplace) /etc/mirrorproxy/config.toml
+%attr(0600,root,root) %config(noreplace) /etc/mirrorproxy/config.toml
 EOF
 rpmbuild --define "_topdir $package_root/rpmbuild" --target "${rpm_arch}-linux" -bb "$package_root/rpmbuild/SPECS/mirrorproxy-server.spec"
 find "$package_root/rpmbuild/RPMS" -name '*.rpm' -exec cp {} "$output_dir/" \;

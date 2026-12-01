@@ -68,6 +68,131 @@ async fn responses_include_security_headers_and_https_enables_hsts() {
 }
 
 #[tokio::test]
+async fn pub_storage_rejects_unrelated_objects_and_isolates_browser_documents() {
+    let payload = b"pub archive fixture";
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let upstream = Router::new().fallback(move |request: Request<Body>| async move {
+        match request.uri().path() {
+            "/api/packages/http" => (
+                [(header::CONTENT_TYPE, "application/json")],
+                serde_json::json!({
+                    "latest": {
+                        "archive_url": "https://pub.dev/api/archives/http-1.2.3.tar.gz"
+                    },
+                    "versions": [
+                        {
+                            "archive_url": "https://storage.googleapis.com/pub-packages/packages/http-1.2.3.tar.gz"
+                        },
+                        {
+                            "archive_url": "https://storage.googleapis.com/unrelated/page.html"
+                        }
+                    ]
+                })
+                .to_string(),
+            )
+                .into_response(),
+            "/api/archives/http-1.2.3.tar.gz" => (
+                [
+                    (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                    (header::CONTENT_DISPOSITION, "inline"),
+                ],
+                payload.as_slice(),
+            )
+                .into_response(),
+            _ => StatusCode::NOT_FOUND.into_response(),
+        }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let mut config = Config {
+        public_base_url: "https://mirror.example".to_string(),
+        ..Config::default()
+    };
+    config.upstreams.pub_repository = format!("http://{address}");
+    let app = build_router(config).await.unwrap();
+
+    for (path, status) in [
+        ("/pub", StatusCode::OK),
+        (
+            "/pub/upstream/storage.googleapis.com/unrelated/page.html",
+            StatusCode::BAD_REQUEST,
+        ),
+        ("/pub/api/archives/page.html", StatusCode::BAD_REQUEST),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        let policy = response.headers()["content-security-policy"]
+            .to_str()
+            .unwrap();
+        assert!(policy
+            .split(';')
+            .any(|directive| directive.trim() == "sandbox"));
+        assert!(policy.contains("default-src 'none'"));
+    }
+
+    let metadata = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/pub/api/packages/http")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(metadata.status(), StatusCode::OK);
+    let metadata_body = axum::body::to_bytes(metadata.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let metadata_json: serde_json::Value = serde_json::from_slice(&metadata_body).unwrap();
+    assert_eq!(
+        metadata_json["latest"]["archive_url"],
+        "https://mirror.example/pub/api/archives/http-1.2.3.tar.gz"
+    );
+    assert_eq!(
+        metadata_json["versions"][0]["archive_url"],
+        "https://mirror.example/pub/upstream/storage.googleapis.com/pub-packages/packages/http-1.2.3.tar.gz"
+    );
+    assert_eq!(
+        metadata_json["versions"][1]["archive_url"],
+        "https://storage.googleapis.com/unrelated/page.html"
+    );
+
+    let archive = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/pub/api/archives/http-1.2.3.tar.gz")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(archive.status(), StatusCode::OK);
+    assert_eq!(
+        archive.headers()[header::CONTENT_TYPE],
+        "application/octet-stream"
+    );
+    assert_eq!(archive.headers()[header::CONTENT_DISPOSITION], "attachment");
+    let archive_policy = archive.headers()["content-security-policy"]
+        .to_str()
+        .unwrap();
+    assert!(archive_policy
+        .split(';')
+        .any(|directive| directive.trim() == "sandbox"));
+    let archive_body = axum::body::to_bytes(archive.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert_eq!(archive_body.as_ref(), payload);
+
+    server.abort();
+}
+
+#[tokio::test]
 async fn hsts_requires_a_verified_https_delivery_path() {
     let app = build_router(Config::default()).await.unwrap();
     let mut untrusted_request = Request::builder()
@@ -2754,7 +2879,25 @@ async fn passwordless_email_login_creates_user_and_host_only_session() {
         .chars()
         .take(6)
         .collect::<String>();
+    let mut same_origin_headers = HeaderMap::new();
+    same_origin_headers.insert(header::HOST, HeaderValue::from_static("mirror.example.com"));
+    same_origin_headers.insert(
+        header::ORIGIN,
+        HeaderValue::from_static("https://mirror.example.com"),
+    );
+    let cross_origin = email::verify_email_login(
+        HeaderMap::new(),
+        State(state.clone()),
+        Json(email::VerifyEmailLogin {
+            email: "person+tag@example.com".to_string(),
+            code: Some(code.clone()),
+            token: None,
+        }),
+    )
+    .await;
+    assert_eq!(cross_origin.status(), StatusCode::FORBIDDEN);
     let response = email::verify_email_login(
+        same_origin_headers.clone(),
         State(state.clone()),
         Json(email::VerifyEmailLogin {
             email: "person+tag@example.com".to_string(),
@@ -2764,10 +2907,12 @@ async fn passwordless_email_login_creates_user_and_host_only_session() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
     assert!(cookie.contains("SameSite=Lax"));
     assert!(!cookie.contains("Domain="));
     let repeated = email::verify_email_login(
+        same_origin_headers,
         State(state),
         Json(email::VerifyEmailLogin {
             email: "person+tag@example.com".to_string(),
@@ -2834,7 +2979,14 @@ async fn invitation_login_is_bound_to_the_invited_email() {
     assert_eq!(response.status(), StatusCode::ACCEPTED);
     assert!(state.database.pending_outbox(10).await.unwrap().is_empty());
 
+    let mut same_origin_headers = HeaderMap::new();
+    same_origin_headers.insert(header::HOST, HeaderValue::from_static("mirror.example.com"));
+    same_origin_headers.insert(
+        header::ORIGIN,
+        HeaderValue::from_static("https://mirror.example.com"),
+    );
     let response = email::verify_email_login(
+        same_origin_headers.clone(),
         State(state.clone()),
         Json(email::VerifyEmailLogin {
             email: "invited@example.com".to_string(),
@@ -2861,6 +3013,7 @@ async fn invitation_login_is_bound_to_the_invited_email() {
     assert_eq!(invitation.status, "accepted");
 
     let repeated = email::verify_email_login(
+        same_origin_headers,
         State(state),
         Json(email::VerifyEmailLogin {
             email: "invited@example.com".to_string(),
@@ -3190,7 +3343,13 @@ async fn discoverable_passkey_start_is_anonymous_one_time_expiring_and_bounded()
     config.webauthn.rp_origin = "https://mirror.example".into();
     state.runtime.write().unwrap().webauthn = build_webauthn(&config).unwrap();
     let request = serde_json::from_str::<StartAdminPasskeyLoginRequest>("{}").unwrap();
-    let response = start_admin_passkey_login(State(state.clone()), Json(request)).await;
+    let response = start_admin_passkey_login(
+        State(state.clone()),
+        ConnectInfo("198.51.100.7:41000".parse().unwrap()),
+        HeaderMap::new(),
+        Json(request),
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     let value: serde_json::Value = serde_json::from_slice(&body).unwrap();
@@ -3216,21 +3375,60 @@ async fn discoverable_passkey_start_is_anonymous_one_time_expiring_and_bounded()
             "expired".into(),
             (
                 Instant::now() - Duration::from_secs(1),
+                "198.51.100.7".into(),
                 authentication.clone(),
             ),
         );
     }
     assert!(state.discoverable_challenges.take("expired").is_none());
-    for _ in 0..1024 {
+    for _ in 0..16 {
         assert!(state
             .discoverable_challenges
-            .insert(authentication.clone())
+            .insert("198.51.100.7", authentication.clone())
+            .is_some());
+    }
+    assert!(
+        state
+            .discoverable_challenges
+            .insert("198.51.100.7", authentication.clone())
+            .is_none(),
+        "single source must not exhaust the global discoverable challenge pool"
+    );
+    for index in 0..(1024 - 16) {
+        let source = format!("198.51.101.{}", index / 16);
+        assert!(state
+            .discoverable_challenges
+            .insert(&source, authentication.clone())
             .is_some());
     }
     assert!(state
         .discoverable_challenges
-        .insert(authentication)
+        .insert("203.0.113.99", authentication)
         .is_none());
+}
+
+#[test]
+fn upstream_auth_debug_redacts_secrets_and_login_limiter_is_bounded() {
+    let auth = config::UpstreamAuth {
+        username: Some("secret-user".into()),
+        password: Some("secret-pass".into()),
+        bearer_token: Some("secret-token".into()),
+    };
+    let rendered = format!("{auth:?}");
+    assert!(!rendered.contains("secret-user"));
+    assert!(!rendered.contains("secret-pass"));
+    assert!(!rendered.contains("secret-token"));
+    assert!(rendered.contains("[redacted]"));
+
+    let limiter = AdminLoginRateLimiter::new();
+    let now = Instant::now();
+    for idx in 0..(ADMIN_LOGIN_LIMITER_MAX_KEYS + 32) {
+        limiter.record(&format!("username:u{idx}"), now);
+    }
+    assert!(
+        limiter.state.lock().unwrap().attempts.len() <= ADMIN_LOGIN_LIMITER_MAX_KEYS,
+        "login rate limiter must stay bounded in memory"
+    );
 }
 
 #[test]

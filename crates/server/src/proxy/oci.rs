@@ -210,7 +210,14 @@ pub fn parse_oci_path(path: &str) -> Result<OciTarget, ProxyError> {
         .position(|part| matches!(*part, "manifests" | "blobs" | "tags" | "referrers"))
         .ok_or(ProxyError::InvalidUrl)?;
 
-    if marker_index == 0 || marker_index + 1 >= parts.len() {
+    if marker_index == 0 || marker_index + 2 != parts.len() {
+        return Err(ProxyError::InvalidUrl);
+    }
+
+    if parts
+        .iter()
+        .any(|part| *part == "." || *part == ".." || part.contains('\\') || part.contains('\0'))
+    {
         return Err(ProxyError::InvalidUrl);
     }
 
@@ -232,11 +239,7 @@ pub fn parse_oci_path(path: &str) -> Result<OciTarget, ProxyError> {
         _ => (OciRegistry::DockerHub, repo_parts),
     };
 
-    if repository_parts.is_empty()
-        || repository_parts
-            .iter()
-            .any(|part| *part == "." || *part == ".." || part.contains('\\') || part.contains('\0'))
-    {
+    if repository_parts.is_empty() {
         return Err(ProxyError::InvalidUrl);
     }
 
@@ -304,13 +307,10 @@ async fn fetch_bearer_token(
         .redirect(reqwest::redirect::Policy::none())
         .resolve_to_addrs(host, &resolved)
         .build()?;
-    let value = client
-        .get(url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<serde_json::Value>()
-        .await?;
+    let response = client.get(url).send().await?.error_for_status()?;
+    let bytes = super::read_metadata(response, 1024 * 1024).await?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|_| ProxyError::InvalidUrl)?;
 
     value
         .get("token")
@@ -364,10 +364,15 @@ pub(super) async fn public_destination_addresses(
             .ok_or(ProxyError::UnsupportedTarget);
     }
 
-    let addresses = tokio::net::lookup_host((host, port))
-        .await
-        .map_err(|_| ProxyError::InvalidUrl)?
-        .collect::<Vec<_>>();
+    let addresses = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        tokio::net::lookup_host((host, port)),
+    )
+    .await
+    .map_err(|_| ProxyError::InvalidUrl)?
+    .map_err(|_| ProxyError::InvalidUrl)?
+    .take(64)
+    .collect::<Vec<_>>();
     (!addresses.is_empty()
         && addresses
             .iter()
@@ -377,55 +382,24 @@ pub(super) async fn public_destination_addresses(
 }
 
 fn is_public_address(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(address) => {
-            let [first, second, third, _] = address.octets();
-            !(first == 0
-                || first == 10
-                || first == 127
-                || (first == 100 && (64..=127).contains(&second))
-                || (first == 169 && second == 254)
-                || (first == 172 && (16..=31).contains(&second))
-                || (first == 192 && second == 0 && third == 0)
-                || (first == 192 && second == 0 && third == 2)
-                || (first == 192 && second == 88 && third == 99)
-                || (first == 192 && second == 168)
-                || (first == 198 && (second == 18 || second == 19))
-                || (first == 198 && second == 51 && third == 100)
-                || (first == 203 && second == 0 && third == 113)
-                || first >= 224)
-        }
-        IpAddr::V6(address) => {
-            let segments = address.segments();
-            !(address.is_loopback()
-                || address.is_unspecified()
-                || address.is_multicast()
-                || address.is_unique_local()
-                || address.is_unicast_link_local()
-                || (segments[0] == 0x2001 && segments[1] == 0x0db8)
-                || (segments[0] == 0x2001 && segments[1] == 0x0002)
-                || (segments[0] == 0x0100
-                    && segments[1] == 0
-                    && segments[2] == 0
-                    && segments[3] == 0))
-                && address
-                    .to_ipv4_mapped()
-                    .is_none_or(|address| is_public_address(IpAddr::V4(address)))
-        }
-    }
+    crate::download::public_ip(address)
 }
 
 fn should_forward_oci_response_header(name: &header::HeaderName) -> bool {
     !matches!(
         name.as_str().to_ascii_lowercase().as_str(),
-        "connection"
+        "clear-site-data"
+            | "connection"
+            | "http2-settings"
             | "keep-alive"
             | "proxy-authenticate"
             | "proxy-authorization"
+            | "set-cookie"
             | "te"
             | "trailer"
             | "transfer-encoding"
             | "upgrade"
+            | "x-mirrorproxy-cache"
     )
 }
 
@@ -564,6 +538,31 @@ mod tests {
         assert!(parse_oci_path("nginx").is_err());
         assert!(parse_oci_path("ghcr.io/manifests/latest").is_err());
         assert!(parse_oci_path("../nginx/manifests/latest").is_err());
+        assert!(parse_oci_path("nginx/manifests/..").is_err());
+        assert!(parse_oci_path("nginx/manifests/latest/../../admin").is_err());
+        assert!(parse_oci_path("nginx/blobs/sha256:abc/extra").is_err());
+    }
+
+    #[test]
+    fn oci_response_headers_strip_cookies_and_site_data() {
+        assert!(!should_forward_oci_response_header(&header::SET_COOKIE));
+        assert!(!should_forward_oci_response_header(
+            &header::HeaderName::from_static("clear-site-data")
+        ));
+        assert!(!should_forward_oci_response_header(
+            &header::HeaderName::from_static("http2-settings")
+        ));
+        assert!(should_forward_oci_response_header(&header::CONTENT_TYPE));
+    }
+
+    #[test]
+    fn oci_public_address_blocks_azure_wireserver_and_non_global_ipv6() {
+        assert!(!is_public_address("168.63.129.16".parse().unwrap()));
+        assert!(!is_public_address("64:ff9b::1.1.1.1".parse().unwrap()));
+        assert!(!is_public_address("fec0::1".parse().unwrap()));
+        assert!(!is_public_address("2002::1".parse().unwrap()));
+        assert!(is_public_address("1.1.1.1".parse().unwrap()));
+        assert!(is_public_address("2606:4700:4700::1111".parse().unwrap()));
     }
 
     #[test]

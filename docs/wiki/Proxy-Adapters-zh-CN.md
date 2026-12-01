@@ -1,5 +1,7 @@
 # 支持的软件源
 
+需要重写的软件包元数据每个响应上限为 32 MiB，PyPI 根索引上限为 128 MiB。超限返回 HTTP 502。Pub 存储下载仅允许 `pub-packages/packages/` 下的包归档，并作为附件返回。代理响应使用浏览器沙箱策略。
+
 ## DNS over HTTPS（DoH）
 
 可选 `/dns-query` 端点支持 RFC 8484 二进制 GET（`dns=` 使用无填充 base64url）

@@ -561,7 +561,14 @@ async fn start_flow(
         tracing::error!(%error, "failed to store authentication flow");
         return internal_error_response();
     }
-    let mut response = Redirect::to(authorization_url.as_str()).into_response();
+    let mut response = if mode == "link" {
+        Json(serde_json::json!({ "authorize_url": authorization_url.as_str() })).into_response()
+    } else {
+        Redirect::to(authorization_url.as_str()).into_response()
+    };
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     response.headers_mut().insert(
         header::SET_COOKIE,
         flow_cookie(&state_token, callback_url.starts_with("https://")),
@@ -624,6 +631,7 @@ pub(crate) async fn callback(
         }
     };
     complete_identity(
+        &headers,
         &state,
         &provider,
         &flow.mode,
@@ -697,6 +705,7 @@ pub(crate) async fn unlink_identity(
 }
 
 async fn complete_identity(
+    headers: &HeaderMap,
     state: &AppState,
     provider: &AuthProvider,
     mode: &str,
@@ -708,6 +717,10 @@ async fn complete_identity(
         let Some(user_id) = flow_user_id else {
             return callback_error("invalid_state");
         };
+        match authenticated_user(headers, state).await {
+            Ok(Some(current)) if current.user_id == user_id => {}
+            _ => return callback_error("invalid_state"),
+        }
         match state.database.user_account(user_id).await {
             Ok(Some(user)) if !user.disabled => {}
             _ => return callback_error("account_disabled"),
@@ -751,6 +764,9 @@ async fn complete_identity(
             };
             match state.database.user_by_email(email).await {
                 Ok(Some(user)) => {
+                    if user.disabled {
+                        return callback_error("account_disabled");
+                    }
                     match state
                         .database
                         .bind_external_identity(

@@ -40,6 +40,9 @@ $archivePath = Join-Path $tempDir $archive
 $checksumPath = "$archivePath.sha256"
 
 try {
+    if ($PSVersionTable.PSEdition -ne 'Core') {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    }
     New-Item -ItemType Directory -Path $tempDir | Out-Null
     Write-Host "Downloading MirrorProxy $Version for $target..."
     try {
@@ -47,7 +50,7 @@ try {
     } catch {
         throw "Client archive download failed. Check the network, TLS or HTTP error below. If GitHub is unreachable, pass -Mirror https://YOUR-INSTANCE; proxying the script URL does not proxy subsequent downloads. For HTTP 404, check the release tag and asset name. $($_.Exception.Message)"
     }
-    Invoke-WebRequest -UseBasicParsing -Uri (Get-DownloadUrl "$releaseUrl/$archive.sha256") -OutFile $checksumPath
+    Invoke-WebRequest -UseBasicParsing -Uri "$releaseUrl/$archive.sha256" -OutFile $checksumPath
 
     $checksumLine = Get-Content -Path $checksumPath -TotalCount 1
     if ([string]::IsNullOrWhiteSpace($checksumLine) -or $checksumLine -notmatch '^\s*([a-fA-F0-9]{64})(?:\s|$)') {

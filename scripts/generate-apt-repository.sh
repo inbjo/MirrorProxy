@@ -79,7 +79,9 @@ fi
 
 sign_args=(--batch --yes --pinentry-mode loopback --local-user "$fingerprint")
 if [[ -n "${APT_GPG_PASSPHRASE:-}" ]]; then
-  sign_args+=(--passphrase "$APT_GPG_PASSPHRASE")
+  passphrase_file="$gpg_home/passphrase"
+  (umask 077 && printf '%s' "$APT_GPG_PASSPHRASE" >"$passphrase_file")
+  sign_args+=(--passphrase-file "$passphrase_file")
 fi
 gpg "${sign_args[@]}" --armor --detach-sign \
   --output "$output/dists/$suite/Release.gpg" "$release"

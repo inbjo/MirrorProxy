@@ -1,5 +1,7 @@
 # Supported sources
 
+Rewritten package metadata is limited to 32 MiB per response (128 MiB for the PyPI root index). An oversized metadata response returns HTTP 502. Pub storage downloads are restricted to package archives under `pub-packages/packages/` and are served as attachments. Proxy responses use a sandboxed browser policy.
+
 Open your instance's home page, choose a source, and copy its generated command. See [Client](Client) for local configuration and [Container images](Container-Registries-and-Runtimes) for image pulls.
 
 > **Server proxy support does not imply automatic client configuration for every target.** MirrorProxy is an on-demand read-only proxy/cache, not an unrestricted forward proxy or a private artifact upload service.

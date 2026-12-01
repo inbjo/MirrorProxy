@@ -45,9 +45,9 @@ pub async fn service_index(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let bytes = response.bytes().await?;
 
     if status.is_success() && content_type.contains("json") {
+        let bytes = super::read_metadata(response, super::PACKAGE_METADATA_LIMIT).await?;
         let mut document: Value =
             serde_json::from_slice(&bytes).map_err(|_| ProxyError::InvalidUrl)?;
         rewrite_upstream_urls(
@@ -69,6 +69,7 @@ pub async fn service_index(
             .map_err(|_| ProxyError::InvalidHeader);
     }
 
+    drop(response);
     let fallback_url = proxy::build_url(upstream, upstream_path, request.uri().query())?;
     proxy::forward(
         &state,

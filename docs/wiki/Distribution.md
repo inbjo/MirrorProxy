@@ -141,10 +141,10 @@ Run `mirrorproxy --version` and `mirrorproxy list` after installation. See
 
 [Maintainer publishing setup](Release-Maintenance) · [简体中文](Distribution-zh-CN)
 
-### Proxy both the script and release downloads
+### Mirror the release archive
 
-Proxying the script URL does not proxy subsequent release downloads. Pass `--mirror` explicitly:
+Use the installer from a trusted source. With `--mirror` or PowerShell `-Mirror`, the archive is downloaded from the mirror and its checksum is fetched directly from the selected GitHub release. Installation stops before executing or replacing the client if GitHub is unreachable or verification fails.
 
 ```bash
-curl -fsSL https://sina.dev/https://raw.githubusercontent.com/inbjo/MirrorProxy/main/scripts/install.sh | sh -s -- --mirror https://sina.dev
+curl -fsSL https://raw.githubusercontent.com/inbjo/MirrorProxy/main/scripts/install.sh | sh -s -- --mirror https://sina.dev
 ```

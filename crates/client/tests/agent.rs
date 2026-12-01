@@ -789,7 +789,7 @@ fn bootstrap_fixture(
     )
     .unwrap();
     let curl = tools.join("curl");
-    fs::write(&curl, "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do\n case \"$1\" in\n -o) destination=$2; shift 2;;\n http*) url=$1; shift;;\n *) shift;;\n esac\ndone\ncase \"$url\" in\n *.sha256) cp \"$SETUP_CHECKSUM\" \"$destination\";;\n *) cp \"$SETUP_ARCHIVE\" \"$destination\";;\nesac\n").unwrap();
+    fs::write(&curl, "#!/bin/sh\nwhile [ \"$#\" -gt 0 ]; do\n case \"$1\" in\n -o) destination=$2; shift 2;;\n http*) url=$1; shift;;\n *) shift;;\n esac\ndone\ncase \"$url\" in\n https://github.com/*/*.sha256) cp \"$SETUP_CHECKSUM\" \"$destination\";;\n https://mirror.example/*/*.tar.gz) cp \"$SETUP_ARCHIVE\" \"$destination\";;\n *) exit 1;;\nesac\n").unwrap();
     fs::set_permissions(&curl, fs::Permissions::from_mode(0o755)).unwrap();
     let capture = workspace.0.join("setup-args");
     let installer =
@@ -802,7 +802,7 @@ fn bootstrap_fixture(
         .args(["--setup", "--base-url", "https://personal.mirror.example"])
         .env("HOME", workspace.0.join("home"))
         .env_remove("MIRRORPROXY_INSTALL_DIR")
-        .env_remove("MIRRORPROXY_DOWNLOAD_MIRROR")
+        .env("MIRRORPROXY_DOWNLOAD_MIRROR", "https://mirror.example")
         .env(
             "PATH",
             format!("{}:{}", tools.display(), std::env::var("PATH").unwrap()),

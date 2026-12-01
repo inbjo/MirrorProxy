@@ -98,9 +98,17 @@ async fn proxy_simple_path(
         .and_then(|value| value.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let bytes = response.bytes().await?;
 
     if status.is_success() && content_type.contains("html") {
+        let bytes = super::read_metadata(
+            response,
+            if path.is_empty() {
+                super::INDEX_METADATA_LIMIT
+            } else {
+                super::PACKAGE_METADATA_LIMIT
+            },
+        )
+        .await?;
         let html = String::from_utf8_lossy(&bytes);
         let body = rewrite_file_links(&html, &public_base_url);
         return Response::builder()
@@ -124,6 +132,7 @@ async fn proxy_simple_path(
         .as_ref()
         .map(|req| req.method().clone())
         .unwrap_or(axum::http::Method::GET);
+    drop(response);
     let fallback_url = upstream_url(&config.upstreams.pypi_simple, &upstream_path, query)?;
     proxy::forward(&state, method, fallback_url, &headers).await
 }
