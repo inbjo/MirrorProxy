@@ -138,6 +138,11 @@ impl Observability {
     }
 
     pub fn observe_http(&self, method: &str, route: &str, status: u16, duration: Duration) {
+        let method = match method {
+            "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" | "CONNECT"
+            | "TRACE" => method,
+            _ => "OTHER",
+        };
         self.http_requests
             .with_label_values(&[method, route, &status.to_string()])
             .inc();
@@ -201,6 +206,30 @@ impl Observability {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn groups_unknown_http_methods_in_both_metrics() {
+        let metrics = Observability::new().unwrap();
+        let unknown = ["CUSTOM", "get", "X-EXTENSION"];
+        for method in unknown {
+            metrics.observe_http(method, "/healthz", 405, Duration::ZERO);
+        }
+        metrics.observe_http("GET", "/healthz", 200, Duration::ZERO);
+
+        let (_, output) = metrics.encode().unwrap();
+        let output = String::from_utf8(output).unwrap();
+        for expected in [
+            r#"mirrorproxy_http_requests_total{method="OTHER",route="/healthz",status="405"} 3"#,
+            r#"mirrorproxy_http_request_duration_seconds_count{method="OTHER",route="/healthz"} 3"#,
+            r#"mirrorproxy_http_requests_total{method="GET",route="/healthz",status="200"} 1"#,
+            r#"mirrorproxy_http_request_duration_seconds_count{method="GET",route="/healthz"} 1"#,
+        ] {
+            assert!(output.lines().any(|line| line == expected), "{expected}");
+        }
+        for method in unknown {
+            assert!(!output.contains(&format!(r#"method="{method}""#)));
+        }
+    }
 
     #[test]
     fn exports_bounded_labels_without_request_data() {
