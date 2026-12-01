@@ -339,7 +339,6 @@ jobs:
     if: github.event_name != 'pull_request' && !inputs.validate_only
     permissions:
       contents: write
-      pages: write
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -430,7 +429,7 @@ jobs:
         run: python3 scripts/generate-release-body.py release-artifacts "$GITHUB_REPOSITORY" "$RELEASE_TAG" release-body.md
       - name: Publish versioned release
         if: ${{ startsWith(github.ref, 'refs/tags/v') }}
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           name: ${{ github.ref_name }}
           body_path: release-body.md
@@ -461,7 +460,7 @@ jobs:
           git push
       - name: Publish rolling Nightly
         if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
         with:
           tag_name: nightly
           name: Nightly
@@ -492,14 +491,22 @@ jobs:
           }
       - name: Install WinGetCreate
         shell: pwsh
-        run: Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
+        run: |
+          Invoke-WebRequest https://aka.ms/wingetcreate/latest -OutFile wingetcreate.exe
+          $sig = Get-AuthenticodeSignature .\wingetcreate.exe
+          if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*CN=Microsoft Corporation*') {
+            throw "Unexpected wingetcreate.exe Authenticode signature: $($sig.Status) / $($sig.SignerCertificate.Subject)"
+          }
       - name: Submit multi-architecture package manifests
         shell: pwsh
         env:
           WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
         run: |
-          $version = "${{ github.ref_name }}".TrimStart('v')
-          $url = "https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/mirrorproxy-winget-manifests.zip"
+          if ($env:GITHUB_REF_NAME -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "Unexpected release tag format: $env:GITHUB_REF_NAME"
+          }
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:GITHUB_REF_NAME/mirrorproxy-winget-manifests.zip"
           Invoke-WebRequest $url -OutFile winget-manifests.zip
           Expand-Archive winget-manifests.zip -DestinationPath winget-manifests
           .\wingetcreate.exe submit --no-open --token $env:WINGET_TOKEN "winget-manifests/manifests/i/Inbjo/MirrorProxy/$version"
