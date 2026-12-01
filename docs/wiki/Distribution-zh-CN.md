@@ -130,10 +130,10 @@ Windows ZIP 同样只包含客户端可执行文件。
 
 [维护者发布配置](Release-Maintenance-zh-CN) · [English](Distribution)
 
-### 通过实例下载脚本和客户端
+### 通过镜像下载客户端归档
 
-只代理脚本地址不会自动代理后续的 Release 下载，需要同时传入 `--mirror`：
+请从可信来源获取安装脚本。使用 `--mirror` 或 PowerShell 的 `-Mirror` 时，安装包从镜像下载，校验值直接取自所选 GitHub Release。如果无法访问 GitHub 或校验失败，安装器会在执行或替换客户端前停止。
 
 ```bash
-curl -fsSL https://sina.dev/https://raw.githubusercontent.com/inbjo/MirrorProxy/main/scripts/install.sh | sh -s -- --mirror https://sina.dev
+curl -fsSL https://raw.githubusercontent.com/inbjo/MirrorProxy/main/scripts/install.sh | sh -s -- --mirror https://sina.dev
 ```

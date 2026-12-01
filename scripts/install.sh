@@ -15,7 +15,7 @@ usage() {
 Install the latest stable MirrorProxy client release.
 
 Usage: install.sh [options]
-  --mirror URL       Prefix GitHub downloads and save the default MirrorProxy origin
+  --mirror URL       Mirror release archives (checksums come directly from GitHub) and save the default MirrorProxy origin
   --version VERSION  Install a release tag instead of the latest stable release
   --install-dir DIR  Directory (default: /usr/local/bin; --setup: ~/.local/bin)
   --setup            Start the Skill + MCP setup wizard after installing the client
@@ -125,24 +125,34 @@ archive_path="${tmp_dir}/${archive}"
 checksum_path="${archive_path}.sha256"
 echo "Downloading MirrorProxy ${version} for ${target}..."
 echo "From: $(download_url "${release_url}/${archive}")"
-if ! curl -fL --retry 3 --connect-timeout 15 "$(download_url "${release_url}/${archive}")" -o "$archive_path"; then
+if ! curl --proto '=http,https' --proto-redir '=http,https' -fL --retry 3 --connect-timeout 15 "$(download_url "${release_url}/${archive}")" -o "$archive_path"; then
   echo "Client archive download failed. See the curl error above for network, TLS or HTTP details." >&2
   echo "If GitHub is unreachable, retry with --mirror https://YOUR-INSTANCE. Fetching this script through a proxy does not proxy subsequent downloads." >&2
   echo "For an HTTP 404, check the release tag and asset name; you can select a tag with --version <tag>." >&2
   exit 1
 fi
-curl -fL --retry 3 --connect-timeout 15 "$(download_url "${release_url}/${archive}.sha256")" -o "$checksum_path"
+curl --proto '=https' --proto-redir '=https' -fL --retry 3 --connect-timeout 15 "${release_url}/${archive}.sha256" -o "$checksum_path"
 
-expected=$(awk 'NR == 1 { print $1 }' "$checksum_path")
+expected=$(awk 'NR == 1 { print tolower($1) }' "$checksum_path")
 if command -v sha256sum >/dev/null 2>&1; then
-  actual=$(sha256sum "$archive_path" | awk '{ print $1 }')
+  actual_line=$(sha256sum "$archive_path")
 elif command -v shasum >/dev/null 2>&1; then
-  actual=$(shasum -a 256 "$archive_path" | awk '{ print $1 }')
+  actual_line=$(shasum -a 256 "$archive_path")
 else
   echo "sha256sum or shasum is required" >&2
   exit 1
 fi
-[ "$expected" = "$actual" ] || { echo "checksum verification failed" >&2; exit 1; }
+actual=$(printf '%s\n' "$actual_line" | awk 'NR == 1 { print tolower($1) }')
+is_sha256() {
+  case "$1" in
+    *[!0-9a-f]*) return 1 ;;
+  esac
+  [ "${#1}" -eq 64 ]
+}
+if ! is_sha256 "$expected" || ! is_sha256 "$actual" || [ "$expected" != "$actual" ]; then
+  echo "checksum verification failed" >&2
+  exit 1
+fi
 
 tar -xzf "$archive_path" -C "$tmp_dir"
 [ -f "${tmp_dir}/mirrorproxy" ] || { echo "archive does not contain mirrorproxy" >&2; exit 1; }

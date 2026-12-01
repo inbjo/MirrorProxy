@@ -28,7 +28,7 @@ try {
         if ($case -ne 'x86') {
             if ($failure -notlike '*installer failed at line*') { throw 'Installer error lacks a line number' }
             $target = if ($case -in @('arm64', 'wowarm64')) { 'aarch64' } else { 'x86_64' }
-            $expectedUrl = "https://mirror.example/https://github.com/inbjo/MirrorProxy/releases/download/fixture/mirrorproxy-client-$target-pc-windows-msvc.zip.sha256"
+            $expectedUrl = "https://github.com/inbjo/MirrorProxy/releases/download/fixture/mirrorproxy-client-$target-pc-windows-msvc.zip.sha256"
             if ($global:RequestedDownload -ne $expectedUrl) { throw "Incorrect $case asset: $global:RequestedDownload" }
         } elseif ($global:RequestedDownload) { throw 'Unsupported architecture attempted a download' }
         if ([IO.File]::ReadAllText($binary) -ne 'previous client') { throw 'Existing client was overwritten' }
