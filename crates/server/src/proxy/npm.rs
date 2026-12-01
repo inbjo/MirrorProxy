@@ -72,15 +72,18 @@ async fn proxy_npm_path(
             .and_then(|value| value.to_str().ok())
             .map(|content_type| content_type.contains("json"))
             .unwrap_or(false);
-        let bytes = response.bytes().await?;
 
         if status.is_success() && is_json {
-            return rewrite_json_response(status, bytes, &public_base_url);
+            return rewrite_json_response(
+                status,
+                super::read_metadata(response, super::PACKAGE_METADATA_LIMIT).await?,
+                &public_base_url,
+            );
         }
 
         return Response::builder()
             .status(status)
-            .body(Body::from(bytes))
+            .body(Body::from_stream(response.bytes_stream()))
             .map_err(|_| ProxyError::InvalidHeader);
     }
 

@@ -59,6 +59,8 @@ use crate::{config::CacheConfig, AppState};
 pub enum ProxyError {
     #[error("proxy is disabled: {0}")]
     Disabled(&'static str),
+    #[error("upstream metadata exceeds the size limit")]
+    MetadataTooLarge,
     #[error("cache worker failed")]
     CacheWorker,
     #[error("invalid upstream url")]
@@ -93,12 +95,45 @@ impl ProxyError {
             Self::InvalidUrl | Self::UnsupportedTarget | Self::InvalidHeader => {
                 StatusCode::BAD_REQUEST
             }
-            Self::UnsafeRedirect => StatusCode::BAD_GATEWAY,
+            Self::UnsafeRedirect | Self::MetadataTooLarge => StatusCode::BAD_GATEWAY,
             Self::CacheWorker => StatusCode::INTERNAL_SERVER_ERROR,
             Self::MethodNotAllowed => StatusCode::METHOD_NOT_ALLOWED,
             Self::Upstream(_) => StatusCode::BAD_GATEWAY,
         }
     }
+}
+
+// Full-registry indexes can be substantially larger than per-package metadata.
+const PACKAGE_METADATA_LIMIT: usize = 32 * 1024 * 1024;
+const INDEX_METADATA_LIMIT: usize = 128 * 1024 * 1024;
+
+pub(crate) async fn read_metadata(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> Result<bytes::Bytes, ProxyError> {
+    if response
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+        .is_some_and(|size| size > limit as u64)
+    {
+        return Err(ProxyError::MetadataTooLarge);
+    }
+    let mut body = bytes::BytesMut::new();
+    while let Some(chunk) = response.chunk().await? {
+        if chunk.len() > limit - body.len() {
+            return Err(ProxyError::MetadataTooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body.freeze())
+}
+
+fn stream_metadata_fallback(response: reqwest::Response) -> Result<Response, ProxyError> {
+    let status = response.status();
+    let headers = response.headers().clone();
+    response_with_headers(status, &headers, Body::from_stream(response.bytes_stream()))
 }
 
 pub async fn forward(
@@ -618,15 +653,18 @@ pub(super) fn should_forward_request_header(name: &HeaderName) -> bool {
 fn should_forward_response_header(name: &HeaderName) -> bool {
     !matches!(
         name.as_str().to_ascii_lowercase().as_str(),
-        "connection"
+        "clear-site-data"
+            | "connection"
             | "http2-settings"
             | "keep-alive"
             | "proxy-authenticate"
             | "proxy-authorization"
+            | "set-cookie"
             | "te"
             | "trailer"
             | "transfer-encoding"
             | "upgrade"
+            | "x-mirrorproxy-cache"
     )
 }
 
@@ -637,6 +675,43 @@ mod tests {
     use axum::http::header;
     use axum::{routing::get, Router};
     use std::collections::BTreeMap;
+
+    #[tokio::test]
+    async fn metadata_limit_checks_declared_and_streamed_size() {
+        let response = |chunks: Vec<&'static [u8]>, length: Option<&str>| {
+            let stream =
+                futures_util::stream::iter(chunks.into_iter().map(Ok::<_, std::io::Error>));
+            let mut builder = axum::http::Response::builder();
+            if let Some(length) = length {
+                builder = builder.header(header::CONTENT_LENGTH, length);
+            }
+            reqwest::Response::from(builder.body(reqwest::Body::wrap_stream(stream)).unwrap())
+        };
+        assert_eq!(
+            read_metadata(response(vec![b"ab", b"cd"], None), 4)
+                .await
+                .unwrap(),
+            "abcd"
+        );
+        for oversized in [
+            response(vec![b"ab", b"cde"], None),
+            response(vec![], Some("5")),
+        ] {
+            assert!(matches!(
+                read_metadata(oversized, 4).await,
+                Err(ProxyError::MetadataTooLarge)
+            ));
+        }
+    }
+
+    #[test]
+    fn proxy_response_headers_strip_cookies_and_clear_site_data() {
+        assert!(!should_forward_response_header(&header::SET_COOKIE));
+        assert!(!should_forward_response_header(&HeaderName::from_static(
+            "clear-site-data"
+        )));
+        assert!(should_forward_response_header(&header::CONTENT_TYPE));
+    }
 
     #[test]
     fn injects_configured_upstream_credentials_without_forwarding_client_credentials() {

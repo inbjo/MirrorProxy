@@ -32,18 +32,34 @@ pub async fn proxy(
     }
     let path = sanitize(&path)?;
     if let Some(rest) = path.strip_prefix("upstream/storage.googleapis.com/") {
+        if !is_pub_archive(rest) {
+            return Err(ProxyError::UnsupportedTarget);
+        }
         let url = repository_url(
             "https://storage.googleapis.com",
             rest,
             request.uri().query(),
         )?;
-        return proxy::forward(&state, request.method().clone(), url, request.headers()).await;
+        return Ok(archive_response(
+            proxy::forward(&state, request.method().clone(), url, request.headers()).await?,
+        ));
     }
     let url = repository_url(
         &config.upstreams.pub_repository,
         &path,
         request.uri().query(),
     )?;
+    if path.starts_with("api/archives/") {
+        if !path
+            .strip_prefix("api/archives/")
+            .is_some_and(is_archive_name)
+        {
+            return Err(ProxyError::UnsupportedTarget);
+        }
+        return Ok(archive_response(
+            proxy::forward(&state, request.method().clone(), url, request.headers()).await?,
+        ));
+    }
     let response = proxy::get_with_fallback(&state, url).await?;
     let status = response.status();
     let content_type = response
@@ -52,8 +68,9 @@ pub async fn proxy(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_owned();
-    let bytes = response.bytes().await?;
+
     if status.is_success() && content_type.contains("json") {
+        let bytes = super::read_metadata(response, super::PACKAGE_METADATA_LIMIT).await?;
         let mut value: Value =
             serde_json::from_slice(&bytes).map_err(|_| ProxyError::InvalidUrl)?;
         rewrite_archive_urls(&mut value, &state.public_base_url(request.headers()));
@@ -70,13 +87,35 @@ pub async fn proxy(
             ))
             .map_err(|_| ProxyError::InvalidHeader);
     }
-    let url = repository_url(
-        &config.upstreams.pub_repository,
-        &path,
-        request.uri().query(),
-    )?;
-    proxy::forward(&state, request.method().clone(), url, request.headers()).await
+    Ok(archive_response(super::stream_metadata_fallback(response)?))
 }
+fn archive_response(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/octet-stream"),
+    );
+    headers.insert(
+        header::CONTENT_DISPOSITION,
+        HeaderValue::from_static("attachment"),
+    );
+    response
+}
+
+fn is_pub_archive(path: &str) -> bool {
+    path.strip_prefix("pub-packages/packages/")
+        .is_some_and(is_archive_name)
+}
+
+fn is_archive_name(file: &str) -> bool {
+    file.strip_suffix(".tar.gz").is_some_and(|stem| {
+        !stem.is_empty()
+            && stem
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-_.+".contains(&c))
+    })
+}
+
 fn sanitize(path: &str) -> Result<String, ProxyError> {
     let path = path.trim_start_matches('/');
     if path.is_empty()
@@ -103,11 +142,19 @@ fn rewrite_archive_urls(value: &mut Value, base: &str) {
             for (key, value) in map {
                 if key == "archive_url" {
                     if let Some(url) = value.as_str() {
-                        if let Some(path) = url.strip_prefix("https://storage.googleapis.com/") {
+                        let base = base.trim_end_matches('/');
+                        if let Some(path) = url
+                            .strip_prefix("https://storage.googleapis.com/")
+                            .filter(|p| is_pub_archive(p))
+                        {
                             *value = Value::String(format!(
-                                "{}/pub/upstream/storage.googleapis.com/{path}",
-                                base.trim_end_matches('/')
-                            ))
+                                "{base}/pub/upstream/storage.googleapis.com/{path}"
+                            ));
+                        } else if let Some(name) = url
+                            .strip_prefix("https://pub.dev/api/archives/")
+                            .filter(|p| is_archive_name(p))
+                        {
+                            *value = Value::String(format!("{base}/pub/api/archives/{name}"));
                         }
                     }
                 } else {
@@ -130,6 +177,31 @@ mod tests {
     fn rejects_unsafe_path() {
         assert!(sanitize("../pubspec.yaml").is_err())
     }
+    #[test]
+    fn storage_only_serves_official_package_archives_as_downloads() {
+        assert!(is_pub_archive("pub-packages/packages/foo-1.2.3+4.tar.gz"));
+        for invalid in [
+            "another-bucket/packages/foo.tar.gz",
+            "pub-packages/other/foo.tar.gz",
+            "pub-packages/packages/page.html",
+            "pub-packages/packages/sub/foo.tar.gz",
+            "pub-packages/packages/%2e%2e%2ffoo.tar.gz",
+        ] {
+            assert!(!is_pub_archive(invalid));
+        }
+        let original = Response::builder()
+            .header(header::CONTENT_TYPE, "text/html")
+            .header(header::CONTENT_DISPOSITION, "inline")
+            .body(Body::empty())
+            .unwrap();
+        let safe = archive_response(original);
+        assert_eq!(
+            safe.headers()[header::CONTENT_TYPE],
+            "application/octet-stream"
+        );
+        assert_eq!(safe.headers()[header::CONTENT_DISPOSITION], "attachment");
+    }
+
     #[test]
     fn rewrites_archive_urls() {
         let mut v = serde_json::json!({"archive_url":"https://storage.googleapis.com/pub-packages/packages/foo-1.tar.gz"});

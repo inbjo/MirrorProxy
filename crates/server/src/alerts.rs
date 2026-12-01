@@ -172,8 +172,14 @@ async fn deliver_webhook(
     payload: &AlertPayload,
 ) -> anyhow::Result<reqwest::StatusCode> {
     // Alert delivery is control-plane traffic and must never inherit an
-    // upstream-only TLS verification escape hatch.
-    Ok(reqwest::Client::new()
+    // upstream-only TLS verification escape hatch, ambient proxies, or open redirects.
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(15))
+        .build()?;
+    Ok(client
         .post(webhook_url)
         .json(payload)
         .send()

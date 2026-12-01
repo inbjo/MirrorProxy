@@ -220,35 +220,51 @@ pub struct AppState {
     doh_cache: Arc<doh::Cache>,
 }
 
+struct AdminLoginRateLimiterState {
+    attempts: HashMap<String, VecDeque<Instant>>,
+    last_prune: Instant,
+}
+
 pub struct AdminLoginRateLimiter {
-    attempts: Mutex<HashMap<String, VecDeque<Instant>>>,
+    state: Mutex<AdminLoginRateLimiterState>,
 }
 
 /// Anonymous challenges cannot use the legacy username-bound SQLite table.
 /// Keep typed state server-side, expire it and bound unauthenticated allocation.
 #[derive(Default)]
 struct DiscoverableChallenges {
-    pending: Mutex<HashMap<String, (Instant, DiscoverableAuthentication)>>,
+    pending: Mutex<HashMap<String, (Instant, String, DiscoverableAuthentication)>>,
 }
 
 impl DiscoverableChallenges {
-    fn insert(&self, authentication: DiscoverableAuthentication) -> Option<String> {
+    fn insert(&self, source: &str, authentication: DiscoverableAuthentication) -> Option<String> {
         let mut pending = self
             .pending
             .lock()
             .expect("passkey challenge lock poisoned");
         let now = Instant::now();
-        pending.retain(|_, (expires, _)| *expires > now);
-        if pending.len() >= 1024 {
+        pending.retain(|_, (expires, _, _)| *expires > now);
+        let source_count = pending
+            .values()
+            .filter(|(_, entry_source, _)| entry_source == source)
+            .count();
+        if pending.len() >= 1024 || source_count >= 16 {
             return None;
         }
         let id = format!("discoverable-{}", uuid::Uuid::new_v4());
-        pending.insert(id.clone(), (now + Duration::from_secs(300), authentication));
+        pending.insert(
+            id.clone(),
+            (
+                now + Duration::from_secs(300),
+                source.to_string(),
+                authentication,
+            ),
+        );
         Some(id)
     }
 
     fn take(&self, id: &str) -> Option<DiscoverableAuthentication> {
-        let (expires, state) = self
+        let (expires, _, state) = self
             .pending
             .lock()
             .expect("passkey challenge lock poisoned")
@@ -2216,7 +2232,7 @@ async fn build_application(config: Config) -> anyhow::Result<BuiltApplication> {
         .route("/api/account/providers", get(oauth::account_providers))
         .route(
             "/api/account/providers/{slug}/link/start",
-            get(oauth::start_link),
+            post(oauth::start_link),
         )
         .route(
             "/api/account/providers/{id}",
@@ -2528,15 +2544,25 @@ async fn security_headers_middleware(
     next: Next,
 ) -> Response {
     let secure_transport = request_uses_https(&request, &state.config());
+    let is_proxy_route = proxy_target_for_path(request.uri().path()).is_some();
+    let content_policy = if is_proxy_route {
+        "sandbox; default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    } else {
+        CONTENT_SECURITY_POLICY
+    };
     normalize_browser_session_cookies(request.headers_mut(), secure_transport);
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
+    if is_proxy_route {
+        headers.remove(header::SET_COOKIE);
+        headers.remove(HeaderName::from_static("clear-site-data"));
+    }
     if !secure_transport {
         adapt_http_browser_cookies(headers);
     }
     headers.insert(
         HeaderName::from_static("content-security-policy"),
-        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+        HeaderValue::from_static(content_policy),
     );
     headers.insert(
         HeaderName::from_static("x-frame-options"),
@@ -2918,20 +2944,23 @@ fn initial_admin_credentials_log(
     )
 }
 
+const ADMIN_LOGIN_LIMITER_MAX_KEYS: usize = 8192;
+const ADMIN_LOGIN_LIMITER_WINDOW: Duration = Duration::from_secs(15 * 60);
+const ADMIN_LOGIN_LIMITER_PRUNE_INTERVAL: Duration = Duration::from_secs(60);
+
 impl AdminLoginRateLimiter {
     fn new() -> Self {
         Self {
-            attempts: Mutex::new(HashMap::new()),
+            state: Mutex::new(AdminLoginRateLimiterState {
+                attempts: HashMap::new(),
+                last_prune: Instant::now(),
+            }),
         }
     }
 
-    fn is_limited(&self, key: &str, limit: usize, now: Instant) -> bool {
-        let cutoff = now - Duration::from_secs(15 * 60);
-        let mut attempts = self
-            .attempts
-            .lock()
-            .expect("administrator login rate limit mutex poisoned");
-        attempts.retain(|_, entries| {
+    fn prune_all(state: &mut AdminLoginRateLimiterState, now: Instant) {
+        let cutoff = now - ADMIN_LOGIN_LIMITER_WINDOW;
+        state.attempts.retain(|_, entries| {
             while entries
                 .front()
                 .is_some_and(|timestamp| *timestamp <= cutoff)
@@ -2940,24 +2969,65 @@ impl AdminLoginRateLimiter {
             }
             !entries.is_empty()
         });
-        attempts
-            .get(key)
-            .is_some_and(|entries| entries.len() >= limit)
+        state.last_prune = now;
+    }
+
+    fn is_limited(&self, key: &str, limit: usize, now: Instant) -> bool {
+        let cutoff = now - ADMIN_LOGIN_LIMITER_WINDOW;
+        let mut state = self
+            .state
+            .lock()
+            .expect("administrator login rate limit mutex poisoned");
+        if now.saturating_duration_since(state.last_prune) >= ADMIN_LOGIN_LIMITER_PRUNE_INTERVAL {
+            Self::prune_all(&mut state, now);
+        }
+        let Some(entries) = state.attempts.get_mut(key) else {
+            return false;
+        };
+        while entries
+            .front()
+            .is_some_and(|timestamp| *timestamp <= cutoff)
+        {
+            entries.pop_front();
+        }
+        if entries.is_empty() {
+            state.attempts.remove(key);
+            return false;
+        }
+        entries.len() >= limit
     }
 
     fn record(&self, key: &str, now: Instant) {
-        self.attempts
+        let mut state = self
+            .state
             .lock()
-            .expect("administrator login rate limit mutex poisoned")
+            .expect("administrator login rate limit mutex poisoned");
+        if !state.attempts.contains_key(key) && state.attempts.len() >= ADMIN_LOGIN_LIMITER_MAX_KEYS
+        {
+            Self::prune_all(&mut state, now);
+            if state.attempts.len() >= ADMIN_LOGIN_LIMITER_MAX_KEYS {
+                if let Some(oldest_key) = state
+                    .attempts
+                    .iter()
+                    .min_by_key(|(_, entries)| entries.front().copied().unwrap_or(now))
+                    .map(|(oldest_key, _)| oldest_key.clone())
+                {
+                    state.attempts.remove(&oldest_key);
+                }
+            }
+        }
+        state
+            .attempts
             .entry(key.to_string())
             .or_default()
             .push_back(now);
     }
 
     fn clear(&self, key: &str) {
-        self.attempts
+        self.state
             .lock()
             .expect("administrator login rate limit mutex poisoned")
+            .attempts
             .remove(key);
     }
 }
@@ -3659,9 +3729,12 @@ struct AdminLoginResponse {
 
 async fn admin_login(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(request): Json<AdminLoginRequest>,
 ) -> Response {
-    admin_login_response(&state, request, "unknown", false).await
+    let source = resolve_client_ip_from(peer.ip(), &headers, &state.config()).to_string();
+    admin_login_response(&state, request, &source, false).await
 }
 
 async fn admin_cookie_login(
@@ -3681,7 +3754,7 @@ async fn admin_login_response(
     cookie_session: bool,
 ) -> Response {
     let username = request.username.trim();
-    if username.is_empty() || request.password.is_empty() {
+    if username.is_empty() || username.len() > 128 || request.password.is_empty() {
         return unauthorized_response();
     }
     let now = Instant::now();
@@ -4089,9 +4162,21 @@ struct StartAdminPasskeyLoginRequest {
 
 async fn start_admin_passkey_login(
     State(state): State<AppState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Json(request): Json<StartAdminPasskeyLoginRequest>,
 ) -> Response {
     let username = request.username.trim();
+    if username.len() > 128 {
+        return unauthorized_response();
+    }
+    let source = resolve_client_ip_from(peer.ip(), &headers, &state.config()).to_string();
+    let now = Instant::now();
+    let source_key = format!("passkey-start:{source}");
+    if state.admin_login_limiter.is_limited(&source_key, 30, now) {
+        return too_many_login_attempts_response(15 * 60);
+    }
+    state.admin_login_limiter.record(&source_key, now);
     let webauthn = match webauthn_instance(&state) {
         Some(webauthn) => webauthn,
         None => return passkey_not_configured_response(),
@@ -4106,7 +4191,10 @@ async fn start_admin_passkey_login(
         };
         // This flow is explicitly invoked by a button, not conditional autofill.
         options.mediation = None;
-        let Some(challenge_id) = state.discoverable_challenges.insert(authentication) else {
+        let Some(challenge_id) = state
+            .discoverable_challenges
+            .insert(&source, authentication)
+        else {
             return StatusCode::TOO_MANY_REQUESTS.into_response();
         };
         return Json(serde_json::json!({ "challenge_id": challenge_id, "options": options }))
@@ -4175,6 +4263,13 @@ async fn finish_admin_passkey_login(
     headers: HeaderMap,
     Json(request): Json<FinishAdminPasskeyLoginRequest>,
 ) -> Response {
+    let source = resolve_client_ip_from(peer.ip(), &headers, &state.config()).to_string();
+    let now = Instant::now();
+    let source_key = format!("passkey-finish:{source}");
+    if state.admin_login_limiter.is_limited(&source_key, 30, now) {
+        return too_many_login_attempts_response(15 * 60);
+    }
+    state.admin_login_limiter.record(&source_key, now);
     let webauthn = match webauthn_instance(&state) {
         Some(webauthn) => webauthn,
         None => return passkey_not_configured_response(),
@@ -4954,15 +5049,9 @@ async fn admin_geoip_update(
         }
         Err(error) => return bad_gateway_response(&format!("GeoIP download failed: {error}")),
     };
-    if response
-        .content_length()
-        .is_some_and(|size| size > 80 * 1024 * 1024)
-    {
-        return bad_request_response("GeoIP database exceeds the 80 MiB safety limit".into());
-    }
-    let bytes = match response.bytes().await {
-        Ok(bytes) if bytes.len() <= 80 * 1024 * 1024 => bytes,
-        Ok(_) => {
+    let bytes = match proxy::read_metadata(response, 80 * 1024 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(proxy::ProxyError::MetadataTooLarge) => {
             return bad_request_response("GeoIP database exceeds the 80 MiB safety limit".into())
         }
         Err(error) => return bad_gateway_response(&format!("GeoIP download failed: {error}")),

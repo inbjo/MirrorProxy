@@ -22,8 +22,8 @@ use url::Url;
 use crate::{
     bad_request_response,
     database::{Database, SmtpSettings},
-    internal_error_response, require_super_admin, unauthorized_response, user_csrf_cookie,
-    user_session_cookie, valid_user_email, AppState,
+    internal_error_response, request_has_same_origin, require_super_admin, resolve_client_ip_from,
+    unauthorized_response, user_csrf_cookie, user_session_cookie, valid_user_email, AppState,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -359,11 +359,8 @@ pub(crate) async fn request_email_login(
             _ => return StatusCode::ACCEPTED.into_response(),
         }
     };
-    match state
-        .database
-        .allow_email_send(&email, &peer.ip().to_string())
-        .await
-    {
+    let source = resolve_client_ip_from(peer.ip(), &headers, &config).to_string();
+    match state.database.allow_email_send(&email, &source).await {
         Ok(true) => {}
         Ok(false) => return StatusCode::ACCEPTED.into_response(),
         Err(error) => {
@@ -404,9 +401,13 @@ pub(crate) struct VerifyEmailLogin {
 }
 
 pub(crate) async fn verify_email_login(
+    headers: HeaderMap,
     State(state): State<AppState>,
     Json(request): Json<VerifyEmailLogin>,
 ) -> Response {
+    if !request_has_same_origin(&headers) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let email = request.email.trim().to_ascii_lowercase();
     let (credential, is_code) = match (request.code.as_deref(), request.token.as_deref()) {
         (Some(code), None) if code.len() == 6 => (code, true),
@@ -436,6 +437,9 @@ pub(crate) async fn verify_email_login(
     let user = match state.database.user_by_email(&email).await {
         Ok(Some(user)) => user,
         Ok(None) => {
+            if state.config().registration.mode == "disabled" {
+                return unauthorized_response();
+            }
             let display_name = match invitation_id {
                 Some(id) => match state.database.email_invitation(id).await {
                     Ok(Some(invitation))
@@ -499,6 +503,10 @@ pub(crate) async fn verify_email_login(
         "expires_at": session.expires_at,
     }))
     .into_response();
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-store"),
+    );
     response
         .headers_mut()
         .insert(header::SET_COOKIE, user_session_cookie(&session.token));
