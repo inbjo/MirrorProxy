@@ -56,7 +56,7 @@ fn sanitize_go_proxy_path(path: &str) -> Result<String, ProxyError> {
         return Err(ProxyError::InvalidUrl);
     }
 
-    if !path.contains("/@v/") && !is_checksum_database_path(path) {
+    if !path.contains("/@v/") && !path.ends_with("/@latest") && !is_checksum_database_path(path) {
         return Err(ProxyError::InvalidUrl);
     }
 
@@ -85,6 +85,7 @@ mod tests {
         assert!(sanitize_go_proxy_path("github.com/gin-gonic/gin/@v/v1.9.1.info").is_ok());
         assert!(sanitize_go_proxy_path("github.com/gin-gonic/gin/@v/v1.9.1.mod").is_ok());
         assert!(sanitize_go_proxy_path("github.com/gin-gonic/gin/@v/v1.9.1.zip").is_ok());
+        assert!(sanitize_go_proxy_path("github.com/gin-gonic/gin/@latest").is_ok());
     }
 
     #[test]
@@ -98,10 +99,10 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_go_proxy_paths() {
+    fn rejects_invalid_go_proxy_paths_and_accepts_latest() {
         assert!(sanitize_go_proxy_path("../github.com/pkg/errors/@v/list").is_err());
         assert!(sanitize_go_proxy_path("github.com/pkg/errors").is_err());
-        assert!(sanitize_go_proxy_path("github.com/pkg/errors/@latest").is_err());
+        assert!(sanitize_go_proxy_path("github.com/pkg/errors/@latest").is_ok());
         assert!(sanitize_go_proxy_path("sumdb/sum.golang.org/unknown").is_err());
         assert!(sanitize_go_proxy_path("sumdb//supported").is_err());
     }
