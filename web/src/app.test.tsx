@@ -274,9 +274,13 @@ describe('App preferences', () => {
     let savedAcme: Record<string, unknown> | null = null
     let savedRuntimeConfig: Record<string, any> | null = null
     let runtimeSaveAttempts = 0
+    let rejectSession!: () => void
+    const session = new Promise<Response>(resolve => {
+      rejectSession = () => resolve(new Response(null, { status: 401 }))
+    })
     const json = (value: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(value), { status }))
     vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => {
-      if (input === '/admin/api/auth/session') return json({ error: 'unauthorized' }, 401)
+      if (input === '/admin/api/auth/session') return session
       if (input === '/admin/api/auth/login') return json({ username: 'admin', role: 'super_admin' })
       if (input === '/admin/api/acme/config' && init?.method === 'PUT') {
         savedAcme = JSON.parse(String(init.body)) as Record<string, unknown>
@@ -300,6 +304,9 @@ describe('App preferences', () => {
       return json({ public_base_url: 'http://selfhost.com', enabled_proxies: ['os'], quota: { enabled: false, monthly_gb: 500, timezone: 'local', on_exceeded: 'stop_proxy' } })
     }))
     render(<App />)
+    await screen.findByText('Checking administrator session…')
+    expect(screen.queryByLabelText('Administrator username')).toBeNull()
+    rejectSession()
     const username = await screen.findByLabelText('Administrator username')
     expect(username).toHaveProperty('value', '')
     fireEvent.change(username, { target: { value: 'admin' } })
