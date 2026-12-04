@@ -56,7 +56,12 @@ fn sanitize_go_proxy_path(path: &str) -> Result<String, ProxyError> {
         return Err(ProxyError::InvalidUrl);
     }
 
-    if !path.contains("/@v/") && !path.ends_with("/@latest") && !is_checksum_database_path(path) {
+    let valid = if let Some(rest) = path.strip_prefix("sumdb/") {
+        is_checksum_database_path(rest)
+    } else {
+        path.contains("/@v/") || path.ends_with("/@latest")
+    };
+    if !valid {
         return Err(ProxyError::InvalidUrl);
     }
 
@@ -64,10 +69,10 @@ fn sanitize_go_proxy_path(path: &str) -> Result<String, ProxyError> {
 }
 
 fn is_checksum_database_path(path: &str) -> bool {
-    let mut parts = path.split('/');
-    if parts.next() != Some("sumdb") || parts.next().is_none() {
+    let Some((_database, endpoint)) = path.split_once('/') else {
         return false;
-    }
+    };
+    let mut parts = endpoint.split('/');
     match parts.next() {
         Some("supported" | "latest") => parts.next().is_none(),
         Some("lookup" | "tile") => parts.next().is_some(),
@@ -99,10 +104,11 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_go_proxy_paths_and_accepts_latest() {
+    fn rejects_invalid_go_proxy_paths() {
         assert!(sanitize_go_proxy_path("../github.com/pkg/errors/@v/list").is_err());
         assert!(sanitize_go_proxy_path("github.com/pkg/errors").is_err());
-        assert!(sanitize_go_proxy_path("github.com/pkg/errors/@latest").is_ok());
+        assert!(sanitize_go_proxy_path("sumdb/sum.golang.org/@latest").is_err());
+        assert!(sanitize_go_proxy_path("sumdb/sum.golang.org/@v/list").is_err());
         assert!(sanitize_go_proxy_path("sumdb/sum.golang.org/unknown").is_err());
         assert!(sanitize_go_proxy_path("sumdb//supported").is_err());
     }
