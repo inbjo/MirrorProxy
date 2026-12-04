@@ -162,7 +162,7 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
         overviewHint: 'Review proxy traffic and request health for the current month.', healthHint: 'Probe every public proxy path and identify unavailable mirrors.', geoHint: 'Analyze delivered and billed traffic by country, region, city, and proxy target.', ipAccessHint: 'Look up IP locations and manage exact-address and CIDR allow/deny rules.', accessHint: 'Control who can use the service, user subdomains, and traffic limits.', usersHint: 'Manage users, billing groups, individual quotas, and account status.', providersHint: 'Configure GitHub, Google, or an enterprise OpenID Connect provider.', emailHint: 'Configure outbound email and invite people to the service.', securityHint: 'Manage administrator accounts, passkeys, sessions, and passwords.', advancedHint: 'Low-frequency service settings. Keep the defaults unless you know they need to change.', auditHint: 'Review recent administrative and security operations.',
         serviceAccess: 'Service access', trafficQuota: 'Traffic quota', subdomainRouting: 'User subdomains', advancedWarning: 'These settings directly affect proxy requests and upstream connectivity. Incorrect values can make the service unavailable.', defaultUserQuota: 'Default per-user limit (GB)', bidirectionalAccounting: 'Bidirectional billing', unlimited: 'Unlimited', requestLabel: 'requests', errorLabel: 'errors', runtimeState: 'Listening on',
       }
-  const [token, setToken] = React.useState<string | null>(null)
+  const [token, setToken] = React.useState<string | null>()
   const [showInitialPasswordHint, setShowInitialPasswordHint] = React.useState(() => localStorage.getItem('mirrorproxy.admin.signed-in') !== '1')
   const [identity, setIdentity] = React.useState<AdminIdentity | null>(null)
   const [username, setUsername] = React.useState('')
@@ -399,10 +399,14 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
   }, [])
 
   React.useEffect(() => {
+    let active = true
     request('/admin/api/auth/session')
       .then((response) => response.ok ? response.json() : Promise.reject(new Error('unauthorized')))
-      .then((value: AdminIdentity) => { setIdentity(value); setToken('cookie') })
-      .catch(() => undefined)
+      .then((value: AdminIdentity) => {
+        if (active) { setIdentity(value); setToken('cookie') }
+      })
+      .catch(() => { if (active) setToken(null) })
+    return () => { active = false }
   }, [])
 
   const signIn = async (event: React.FormEvent) => {
@@ -665,6 +669,12 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
     </>} /> : null}
     {configConflict ? <Alert type="warning" showIcon title={locale === 'zh' ? '配置已被其他页面修改' : 'Configuration changed elsewhere'} description={locale === 'zh' ? '当前草稿已保留。请记录需要的修改，重新加载最新配置后再保存。' : 'Your draft is preserved. Keep the changes you need, reload the latest configuration, then save again.'} action={<Button onClick={() => { void reloadConfig() }}>{locale === 'zh' ? '重新加载' : 'Reload configuration'}</Button>} /> : null}
   </>
+
+  if (token === undefined) {
+    return <section className="admin-console" aria-label={text.title}>
+      <p role="status">{locale === 'zh' ? '正在检查管理员会话…' : 'Checking administrator session…'}</p>
+    </section>
+  }
 
   return (
     <section className={`admin-console${token ? '' : ' admin-login-screen'}`} aria-label={text.title}>

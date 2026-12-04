@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test, type Locator, type Page, type Route } from '@playwright/test'
 
 async function waitForMotionToSettle(container: Locator) {
   await expect(container).toBeVisible()
@@ -1465,6 +1465,27 @@ async function mockAdminLayoutApis(page: Page) {
   await page.route('**/admin/api/geoip/status', r => r.fulfill({ json: { enabled: true, ...Object.fromEntries([4, 6].map(version => [`ipv${version}`, { ip_version: version, available: true, path: 'test.xdb', created_at: null, modified_at: 1792972800, size_bytes: 1024, sha256: null, error: null }])) } }))
   await page.route('**/admin/api/ip-access-rules', r => r.fulfill({ json: [] }))
 }
+
+test('waits for the administrator session before showing sign-in on refresh', async ({ page }) => {
+  await mockAdminLayoutApis(page)
+  await page.goto('/admin/ip-access')
+  const workspace = page.locator('.console-workspace')
+  const login = page.locator('.admin-login-card')
+  await expect(workspace).toBeVisible()
+
+  for (const status of [200, 401]) {
+    const sessionRoute = Promise.withResolvers<Route>()
+    await page.route('**/admin/api/auth/session', sessionRoute.resolve, { times: 1 })
+    await page.reload({ waitUntil: 'domcontentloaded' })
+    const route = await sessionRoute.promise
+    await expect(page.getByRole('status').filter({ hasText: 'Checking administrator session' })).toBeVisible()
+    await expect(login).toHaveCount(0)
+    await expect(workspace).toHaveCount(0)
+    await route.fulfill({ status, json: status === 200 ? { username: 'admin', role: 'super_admin' } : {} })
+    await expect(status === 200 ? workspace : login).toBeVisible()
+    await expect(page).toHaveURL(/\/admin\/ip-access$/)
+  }
+})
 
 test('keeps administrator actions and health tables usable across themes and widths', async ({ page }) => {
   await mockAdminLayoutApis(page)
