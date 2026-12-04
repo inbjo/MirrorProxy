@@ -16,19 +16,29 @@ import urllib.error
 import urllib.request
 
 
+GO_MODULE = "example.com/test"
+GO_VERSION = "v0.0.0-20240102030405-abcdef123456"
+
+
 def upstream(status):
     class Handler(BaseHTTPRequestHandler):
-        calls = 0
+        paths = []
 
         def log_message(self, *_args):
             pass
 
         def do_GET(self):
-            type(self).calls += 1
+            self.paths.append(self.path)
+            path = self.path.partition("?")[0]
+            payload = b"module example.com/test\n"
+            if path == f"/{GO_MODULE}/@v/list":
+                payload = b""
+            elif path in (f"/{GO_MODULE}/@latest", f"/{GO_MODULE}/@v/{GO_VERSION}.info"):
+                payload = json.dumps({"Version": GO_VERSION, "Time": "2024-01-02T03:04:05Z"}).encode()
             self.send_response(status)
             self.send_header("Content-Type", "text/plain")
             self.end_headers()
-            self.wfile.write(b"module example.com/test\n")
+            self.wfile.write(payload)
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -118,9 +128,22 @@ cooldown_secs = 60
                         assert endpoints[1]["origin"] == bad_url and endpoints[1]["reason"] == "cooldown"
                         assert endpoints[1]["consecutive_failures"] == 1 and endpoints[1]["cooldown_remaining_secs"] > 0
                         assert "token" not in json.dumps(selection)
-                    assert bad_handler.calls == 1 and good_handler.calls == 2
+                    assert len(bad_handler.paths) == 1 and len(good_handler.paths) == 2
+                    request("/goproxy/sumdb/sum.golang.org/@latest", status=400)
+                    assert len(bad_handler.paths) == 1 and len(good_handler.paths) == 2
+                    version = subprocess.check_output(
+                        ["go", "list", "-m", "-f", "{{.Version}}", GO_MODULE + "@latest"],
+                        cwd=root, timeout=30, text=True,
+                        env={**environment, "GOENV": "off", "GOWORK": "off", "GO111MODULE": "on",
+                             "GOFLAGS": "-modcacherw", "GOTOOLCHAIN": "local", "GOPRIVATE": "", "GONOPROXY": "none",
+                             "GOPROXY": base + "/goproxy", "GOMODCACHE": str(root / "gomodcache"),
+                             "GOSUMDB": "off"},
+                    ).strip()
+                    assert version == GO_VERSION, version
+                    paths = good_handler.paths[2:]
+                    assert paths.index(f"/{GO_MODULE}/@v/list") < paths.index(f"/{GO_MODULE}/@latest"), paths
                     assert "selection" not in request("/api/source-health")
-                    print("source capabilities, HF credential isolation, live fallback/ranking, cooldown, redaction, and administrator boundary passed")
+                    print("Go latest fallback and sumdb rejection, source capabilities, HF credential isolation, live fallback/ranking, cooldown, redaction, and administrator boundary passed")
                 finally:
                     process.terminate()
                     process.wait(timeout=10)
