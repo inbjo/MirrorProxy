@@ -5181,7 +5181,8 @@ async fn config_etag_rejects_a_stale_writer_and_publishes_one_snapshot() {
     );
     let response = admin_config(headers.clone(), State(state.clone())).await;
     let etag = response.headers()[header::ETAG].clone();
-    headers.insert(header::IF_MATCH, etag.clone());
+    let version = response.headers()[admin_config::CONFIG_REVISION].clone();
+    headers.insert(admin_config::CONFIG_REVISION, version.clone());
     let mut a = (*state.config()).clone();
     a.site.title = "First writer".into();
     let mut b = (*state.config()).clone();
@@ -5203,6 +5204,7 @@ async fn config_etag_rejects_a_stale_writer_and_publishes_one_snapshot() {
     assert_eq!(persisted.site.title, state.config().site.title);
     let next = admin_config(headers, State(state.clone())).await;
     assert_ne!(next.headers()[header::ETAG], etag);
+    assert_ne!(next.headers()[admin_config::CONFIG_REVISION], version);
 }
 
 #[tokio::test]

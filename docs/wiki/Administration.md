@@ -115,11 +115,12 @@ Upstream health is shared across requests to the same configured endpoint, while
 
 ## Runtime consistency and service readiness
 
-The configuration API returns a strong `ETag`. Send that exact value as
-`If-Match` when saving; stale saves return HTTP 412 without changing the running
-configuration. The console preserves its draft and offers a confirmed reload.
-Legacy API callers without `If-Match` remain supported with serialized,
-last-write-wins updates. New automation should always use the condition.
+Read `X-MirrorProxy-Config-Revision` from the configuration response and send it
+under the same header name when saving. It identifies the configuration even
+when a reverse proxy compresses the response. A stale revision returns HTTP 412
+and the console retains the draft. Older callers can still use the strong
+`ETag` with `If-Match`. Both conditions must match if supplied together.
+Omitting both preserves serialized, last-write-wins updates for legacy clients.
 A process restart invalidates earlier tags. Validated configuration, the upstream
 HTTP client and WebAuthn state are published together; an accepted save continues
 if its caller disconnects. Statistics refresh does not replace unsaved settings.

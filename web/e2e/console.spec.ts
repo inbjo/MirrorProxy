@@ -2781,9 +2781,10 @@ test('preserves settings drafts during statistics refresh and rejects stale save
   await page.route('**/admin/api/config', async route => {
     if (route.request().method() === 'PUT') {
       writes++
-      expect(route.request().headers()['if-match']).toBe('"revision-one"')
+      expect(route.request().headers()['x-mirrorproxy-config-revision']).toBe('revision-one')
+      expect(route.request().headers()['if-match']).toBeUndefined()
       await route.fulfill({ status: 412, json: { code: 'config_conflict' } })
-    } else await route.fulfill({ headers: { ETag: '"revision-one"' }, json: adminConfig })
+    } else await route.fulfill({ headers: { ETag: 'W/"revision-one"', 'X-MirrorProxy-Config-Revision': 'revision-one' }, json: adminConfig })
   })
   await page.route('**/admin/api/stats', route => route.fulfill({ json: adminStats }))
   await page.goto('/admin/access')
