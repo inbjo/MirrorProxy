@@ -162,7 +162,6 @@ button { cursor: pointer; }
 .geo-city-list { padding-left: 24px; }
 .geo-city-list > div { display: flex; gap: 12px; flex-wrap: wrap; border-top: 1px solid var(--line); padding: 10px 0; }
 .geo-trend-chart { min-height: 240px; }
-.ip-rule-actions { display: flex; gap: 8px; }
 .ip-lookup-result, .ip-rule-list { margin-top: 16px; }
 .selection-sample, .session-card, .acme-status-card { padding: 14px; margin-top: 12px; border: 1px solid var(--line); border-radius: 6px; }
 .selection-rank, .selection-heading, .acme-status-grid { display: flex; flex-wrap: wrap; gap: 10px; }
@@ -290,8 +289,17 @@ html, .config-modal .ant-modal-body, .config-option code { scrollbar-width: thin
 .admin-console label.toggle-field { display: flex; align-items: center; gap: 10px; min-height: 32px; font-size: 14px; cursor: pointer; }
 .admin-console .ant-checkbox-wrapper { align-items: center; min-height: 32px; }
 .admin-console .ant-checkbox { flex-shrink: 0; }
-.admin-console .ip-rule-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding-block: 16px; border-bottom: 1px solid var(--line); }
-.admin-console .ip-rule-row > div { display: grid; flex: 1; min-width: 140px; }
+.admin-console .ip-rule-list { container-type: inline-size; }
+.admin-console .ip-rule-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-block: 12px; }
+.admin-console .ip-rule-row + .ip-rule-row { border-top: 1px solid var(--line); }
+.admin-console .ip-rule-details { display: grid; grid-template-columns: 4em minmax(0, 1fr); align-items: start; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.admin-console .ip-rule-details .ant-tag { justify-self: start; margin: 0; }
+.admin-console .ip-rule-details small { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
+.admin-console .ip-rule-actions { display: flex; align-items: center; flex-shrink: 0; gap: 8px; }
+@container (max-width: 460px) {
+  .admin-console .ip-rule-row { flex-direction: column; align-items: stretch; }
+  .admin-console .ip-rule-actions { justify-content: flex-end; }
+}
 .admin-console .ant-pro-layout-container { min-height: 100vh; display: flex; flex-direction: column; }
 .admin-console .ant-pro-layout-content { flex: 1; }
 @media (max-width: 1200px) {

@@ -1680,10 +1680,18 @@ test('labels source types and copies client proxy addresses without exposing int
 
 test('aligns administrator IP forms and footers across themes and widths', async ({ page }) => {
   await mockAdminLayoutApis(page)
+  const network = '2001:db8:1111:2222:3333:4444:5555:6666/128'
+  await page.route('**/admin/api/ip-access-rules', route => route.fulfill({ json: [
+    { id: 1, action: 'deny', network, input_kind: 'cidr', note: 'x'.repeat(200), enabled: true },
+    { id: 2, action: 'allow', network: '192.0.2.1/32', input_kind: 'ip', note: '', enabled: false },
+  ] }))
   await page.setViewportSize({ width: 1920, height: 1100 })
   await page.goto('/admin/ip-access')
   await setTheme(page, 'dark')
   await expect(page.locator('.geo-database-card .ant-badge-status-success')).toHaveCount(2)
+  const firstRule = page.locator('.ip-rule-row').first()
+  await expect(firstRule.getByRole('switch', { name: `Enable rule ${network}` })).toBeChecked()
+  await expect(page.locator('.ip-rule-row').nth(1).getByRole('switch')).not.toBeChecked()
   const cards = await page.locator('.ip-access-columns > .settings-stack > .settings-card:first-child, .ip-rule-list').evaluateAll(elements => elements.map(element => element.getBoundingClientRect().top))
   expect(cards).toHaveLength(2)
   expect(cards[0]).toBeCloseTo(cards[1], 0)
@@ -1697,6 +1705,10 @@ test('aligns administrator IP forms and footers across themes and widths', async
       await page.setViewportSize({ width, height: 1100 })
       await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
       await expect.poll(() => page.locator('.site-footer').evaluate(element => Math.abs(element.getBoundingClientRect().bottom + scrollY - document.documentElement.scrollHeight))).toBeLessThan(2)
+      const details = await firstRule.locator('.ip-rule-details').boundingBox()
+      const actions = await firstRule.locator('.ip-rule-actions').boundingBox()
+      if (width === 1920) expect(actions!.x).toBeGreaterThan(details!.x + details!.width)
+      if (width <= 414) expect(actions!.y).toBeGreaterThan(details!.y + details!.height)
       await page.screenshot({ path: test.info().outputPath(`ip-access-${theme}-${width}.png`), fullPage: true, animations: 'disabled' })
     }
   }

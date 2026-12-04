@@ -27,7 +27,7 @@ CI 只排除下文经过复核的单个告警 ID，其他漏洞和撤回版本�
 
 ### RSA private-key timing / RSA 私钥运算计时
 
-Reviewed on 2026-11-30: [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)
+Reviewed on 2026-12-04: [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)
 remains in the dependency graph as `openidconnect 4.1.0 -> rsa 0.9.10`.
 Although `rsa 0.10.0` was published upstream, `openidconnect 4.1.0` still
 requires `rsa ^0.9.2`. The advisory concerns RSA private-key timing leaks;
@@ -38,15 +38,15 @@ application.
 
 The exception for this path is `RUSTSEC-2023-0071`. Reassess it before introducing
 any RSA private-key operation through this dependency or when `openidconnect`
-adopts `rsa >=0.10.0`.
+adopts `rsa >=0.10.0`. The upstream migration is tracked in [openidconnect-rs#259](https://github.com/ramosbugs/openidconnect-rs/pull/259).
 
-2026-11-30 复核：依赖链 `openidconnect 4.1.0 -> rsa 0.9.10` 仍包含上述告警。
+2026-12-04 复核：依赖链 `openidconnect 4.1.0 -> rsa 0.9.10` 仍包含上述告警。
 尽管上游已发布 `rsa 0.10.0`，但 `openidconnect 4.1.0` 仍要求 `rsa ^0.9.2`。
 告警涉及 RSA 私钥运算的计时泄露；MirrorProxy 仅使用该依赖对 OIDC 提供方的签名做
 公钥验证，不使用它解密或执行 RSA 私钥签名，因此当前应用不涉及受影响路径。
 
 此路径的例外为 `RUSTSEC-2023-0071`。通过此依赖引入任何 RSA 私钥运算前，或
-`openidconnect` 升级至 `rsa >=0.10.0` 后，必须重新评估。
+`openidconnect` 升级至 `rsa >=0.10.0` 后，必须重新评估。上游迁移进展见 [openidconnect-rs#259](https://github.com/ramosbugs/openidconnect-rs/pull/259)。
 
 ### Resolved OIDC curve advisories / 已解决的 OIDC 椭圆曲线告警
 
@@ -70,20 +70,28 @@ cargo audit --ignore RUSTSEC-2023-0071
 
 ## Frontend build dependency status / 前端构建依赖状态
 
-Reviewed on 2026-11-30: `npm audit --audit-level=low` reports 0 vulnerabilities
+Reviewed on 2026-12-04: `npm audit --audit-level=low` reports 0 vulnerabilities
 and all temporary frontend build-tool exceptions have been removed from
 `web/scripts/audit-policy.mjs`:
 
 - [GHSA-gcqx-w48m-w2h4](https://github.com/advisories/GHSA-gcqx-w48m-w2h4) (`deepmerge`) was withdrawn on 2026-11-16.
 - [GHSA-fc5q-39xc-vjpf](https://github.com/advisories/GHSA-fc5q-39xc-vjpf) (`picomatch`) was withdrawn on 2026-11-18.
-- [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249) (`minimatch`) was narrowed to `>=7.0.0, <11.0.1`; modern consumers use `11.0.4` and legacy `3.1.5` is outside the affected range.
+- [GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249) (`minimatch`) was narrowed to `>=7.0.0, <11.0.1`; modern consumers use `11.0.10` and legacy `3.1.5` is outside the affected range.
 
-2026-11-30 复核：`npm audit --audit-level=low` 报告 0 个漏洞，已从
+2026-12-04 复核：`npm audit --audit-level=low` 报告 0 个漏洞，已从
 `web/scripts/audit-policy.mjs` 中移除全部临时前端构建依赖例外：
 
 - `GHSA-gcqx-w48m-w2h4`（`deepmerge`）已于 2026-11-16 撤回。
 - `GHSA-fc5q-39xc-vjpf`（`picomatch`）已于 2026-11-18 撤回。
-- `GHSA-g3hv-75wg-m249`（`minimatch`）受影响范围收窄为 `>=7.0.0, <11.0.1`，现代调用链已使用 `11.0.4`，旧路径 `3.1.5` 不再受影响。
+- `GHSA-g3hv-75wg-m249`（`minimatch`）受影响范围收窄为 `>=7.0.0, <11.0.1`，现代调用链已使用 `11.0.10`，旧路径 `3.1.5` 不再受影响。
+
+The frontend lockfile also resolves GHSA-cf2h-pxjq-68xw and GHSA-hqmv-qgp3-jx75
+with `minimatch 11.0.10`, GHSA-6jpm-p5cq-9q44 with `terser 5.51.4`, and
+GHSA-37g9-w4hg-h9qr with `ws 8.23.1`.
+
+前端锁文件使用 `minimatch 11.0.10` 修复 GHSA-cf2h-pxjq-68xw 和
+GHSA-hqmv-qgp3-jx75，使用 `terser 5.51.4` 修复 GHSA-6jpm-p5cq-9q44，
+使用 `ws 8.23.1` 修复 GHSA-37g9-w4hg-h9qr。
 
 ## Bundled SQLite WAL fix / 内嵌 SQLite WAL 修复
 
