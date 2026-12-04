@@ -1,15 +1,23 @@
 //! Authenticated runtime configuration reads and serialized, versioned updates.
 use super::*;
 
+pub(super) const CONFIG_REVISION: HeaderName =
+    HeaderName::from_static("x-mirrorproxy-config-revision");
+
+pub(super) fn config_version_headers(revision: &str) -> [(HeaderName, String); 2] {
+    [
+        (CONFIG_REVISION, revision.to_owned()),
+        (header::ETAG, format!("\"{revision}\"")),
+    ]
+}
+
 pub(super) async fn admin_config(headers: HeaderMap, State(state): State<AppState>) -> Response {
     match is_admin_authorized(&headers, &state).await {
         Ok(true) => {
             let runtime = state.runtime.read().unwrap();
             (
-                [
-                    (header::ETAG, format!("\"{}\"", runtime.revision)),
-                    (header::CACHE_CONTROL, "no-store".into()),
-                ],
+                config_version_headers(&runtime.revision),
+                [(header::CACHE_CONTROL, "no-store")],
                 Json(admin_config_value((*runtime.config).clone())),
             )
                 .into_response()
@@ -52,9 +60,17 @@ pub(super) async fn update_admin_config_inner(
     };
 
     let _update = state.config_update.lock().await;
-    let expected = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok());
-    let revision = format!("\"{}\"", state.runtime.read().unwrap().revision);
-    if headers.contains_key(header::IF_MATCH) && expected != Some(revision.as_str()) {
+    let revision = state.runtime.read().unwrap().revision.clone();
+    let etag = format!("\"{revision}\"");
+    if headers
+        .get_all(CONFIG_REVISION)
+        .iter()
+        .any(|value| value.as_bytes() != revision.as_bytes())
+        || headers
+            .get_all(header::IF_MATCH)
+            .iter()
+            .any(|value| value.as_bytes() != etag.as_bytes())
+    {
         return (StatusCode::PRECONDITION_FAILED, Json(serde_json::json!({"error":"configuration changed; reload before saving","code":"config_conflict"}))).into_response();
     }
     let current = state.config();
@@ -198,9 +214,9 @@ pub(super) async fn update_admin_config_inner(
         runtime.revision = uuid::Uuid::new_v4().to_string();
     }
     log_upstream_tls_configuration(&next_config);
-    let revision = format!("\"{}\"", state.runtime.read().unwrap().revision);
+    let version_headers = config_version_headers(&state.runtime.read().unwrap().revision);
     (
-        [(header::ETAG, revision)],
+        version_headers,
         Json(AdminConfigUpdateResponse {
             config: admin_config_value(next_config),
             restart_required,

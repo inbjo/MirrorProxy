@@ -4779,13 +4779,13 @@ async fn admin_update_proxy_pause(
     if request.enabled {
         state.downloads.cancel_all();
     }
-    let revision = {
+    let version_headers = {
         let mut runtime = state.runtime.write().unwrap();
         runtime.config = Arc::new(next_config.clone());
         runtime.revision = uuid::Uuid::new_v4().to_string();
-        format!("\"{}\"", runtime.revision)
+        admin_config::config_version_headers(&runtime.revision)
     };
-    ([(header::ETAG, revision)], Json(next_config.proxy_pause)).into_response()
+    (version_headers, Json(next_config.proxy_pause)).into_response()
 }
 
 #[derive(Deserialize)]

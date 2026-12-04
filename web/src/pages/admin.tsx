@@ -116,6 +116,15 @@ export function adminConfigErrorMessage(reason: string, status: number, locale: 
   return reason || fallback
 }
 
+const configRevisionHeader = 'X-MirrorProxy-Config-Revision'
+
+function configSaveCondition(response: Response): Record<string, string> | null {
+  const version = response.headers?.get(configRevisionHeader)
+  if (version) return { [configRevisionHeader]: version }
+  const etag = response.headers?.get('etag')
+  return etag ? { 'If-Match': etag } : null
+}
+
 export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }: {
   locale: Locale; theme?: Theme; layout?: AdminLayout; tools?: React.ReactNode
 }) {
@@ -160,7 +169,7 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
   const [password, setPassword] = React.useState('')
   const [draft, setDraft] = React.useState<AdminConfig | null>(null)
   const [savedDraft, setSavedDraft] = React.useState<AdminConfig | null>(null)
-  const revision = React.useRef<string | null>(null)
+  const saveCondition = React.useRef<Record<string, string> | null>(null)
   const [configConflict, setConfigConflict] = React.useState(false)
   const changedSections = changedConfigSections(savedDraft, draft)
   const [acmeDirty, setAcmeDirty] = React.useState(false)
@@ -238,7 +247,7 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
       registration: config.registration ?? { mode: 'invite_only', allowed_email_domains: [], email_token_ttl_minutes: 10 },
       webauthn: config.webauthn ?? { enabled: false, rp_id: '', rp_origin: '', rp_name: 'MirrorProxy', require_passkey: false, break_glass_username: 'admin' },
     }
-    revision.current = configResponse.headers?.get('etag') ?? null
+    saveCondition.current = configSaveCondition(configResponse)
     setDraft(nextDraft)
     setSavedDraft(nextDraft)
     setConfigConflict(false)
@@ -299,8 +308,8 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
         return
       }
       const updated = await response.json() as { enabled: boolean; reason: string }
-      const nextEtag = response.headers?.get('etag')
-      if (nextEtag) revision.current = nextEtag
+      const condition = configSaveCondition(response)
+      if (condition) saveCondition.current = condition
       setDraft((current) => current ? { ...current, proxy_pause: updated } : current)
       setSavedDraft((current) => current ? { ...current, proxy_pause: updated } : current)
       setProxyPauseModalOpen(false)
@@ -463,7 +472,7 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
     setSaving(true); setError(null); setNotice(null)
     try {
       const response = await request('/admin/api/config', {
-        method: 'PUT', headers: { 'content-type': 'application/json', ...(revision.current ? { 'If-Match': revision.current } : {}) }, body: JSON.stringify(requestConfig),
+        method: 'PUT', headers: { 'content-type': 'application/json', ...saveCondition.current }, body: JSON.stringify(requestConfig),
       })
       if (!response.ok) {
         if (response.status === 412) { setConfigConflict(true); return false }
@@ -473,7 +482,7 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
         return false
       }
       const result = await response.json() as { config: AdminConfig; restart_required: string[] }
-      revision.current = response.headers?.get('etag') ?? null
+      saveCondition.current = configSaveCondition(response)
       const savedConfig = { ...submitted, ...result.config }
       setSavedDraft(savedConfig)
       setDraft(current => mergeSavedConfig(current, submitted, savedConfig))
