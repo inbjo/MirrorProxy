@@ -1,0 +1,32 @@
+Architectures: amd64 arm64
+Codename: stable
+Components: main
+Date: Sun, 06 Dec 2026 13:36:05 +0000
+Description: MirrorProxy client packages
+Label: MirrorProxy
+Origin: MirrorProxy
+Suite: stable
+MD5Sum:
+ f8b9e6ec429deec49fbc3446a06bfffe              193 Release
+ 912aead0e574db986069c93d9f66ca35              655 main/binary-amd64/Packages
+ 85f2b8ba8d55ff0a7f361c2f15974725              449 main/binary-amd64/Packages.gz
+ c170ac50380b922990974467b8c063f1              655 main/binary-arm64/Packages
+ eedddbe73f7e2fc993e02a6ac29908b6              448 main/binary-arm64/Packages.gz
+SHA1:
+ cd7fe64227aca5efd1c65d405f89d16a3b595fbe              193 Release
+ 52163db16ee241c2dd519faee76e140d6918dfe7              655 main/binary-amd64/Packages
+ ea772cd7800a430f9448b7d2884969fc22a213a0              449 main/binary-amd64/Packages.gz
+ 8fae60479ac300b8ca4e526ce35f18401e6b07ee              655 main/binary-arm64/Packages
+ bbbdde6ecc1ce114286355f6390a268c65f27ec1              448 main/binary-arm64/Packages.gz
+SHA256:
+ ebe860772f6ec06fbc3aa13fdd08e92abae1dba87ff0d3a86e29508d38e2a5f7              193 Release
+ 02f5f6149276e2f80999bb5fbc6e954a4362aebbcfdfabcb7dbcf2bcb2f181fd              655 main/binary-amd64/Packages
+ 8d7ca9d4da8ce902a1e378de0b01868feb30fd7e83a6ce991b3f5702ec43dbc2              449 main/binary-amd64/Packages.gz
+ 92e50d26ac18681aec509895b0c4274189f178c01ab9a5d6bf30fa7819ef3c8c              655 main/binary-arm64/Packages
+ 97c2bf9f748bb812027376c919da91ffadc0c72d5dd0f436e5f1aa5528bdedc5              448 main/binary-arm64/Packages.gz
+SHA512:
+ 78b1ddc794362aa3192205071f6ba85e7a8ecd87952851d35f75e852d3c115759a5b522b0f54c02e20042aadb87a5eb0e2346fbf4fd4221321cd0c21f26c949a              193 Release
+ 78e0c0417b4c8ac951535ea1c9242c693a361656beea843950e19110f79bba63e5ef34fc27aa7da3a5a291063bea9207e52882de3d3d443b41bc2d39933cdf25              655 main/binary-amd64/Packages
+ 6ab64b5fc8b0e0bf2b40abe6f9678368701a500ab713934cfc0e24f514e3ccdd43d2b9a747ed2ffad8b9cab4c047bb37456344f5bdea15709d925101d0a50b6a              449 main/binary-amd64/Packages.gz
+ 0f04bedf59ec0dfd93f0be0a0340ac8b7575d42ce3d7ca6834132e1609c05d9984fe388a70870dee1a4e1b3489451c4277e13c66360bebb73fb675e9044397eb              655 main/binary-arm64/Packages
+ e6b7ea01f661077815e4f5bea629b0e63e50b1683b31675ef057767d341bff8bb9347a900f69f31414bad16406065621f697dfe897d8bf5da339c53e08d8f211              448 main/binary-arm64/Packages.gz

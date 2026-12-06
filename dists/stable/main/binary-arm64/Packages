@@ -1,0 +1,17 @@
+Package: mirrorproxy
+Version: 1.8.4
+Architecture: arm64
+Maintainer: MirrorProxy contributors <noreply@github.com>
+Installed-Size: 6916
+Filename: pool/main/m/mirrorproxy/mirrorproxy_1.8.4_arm64.deb
+Size: 2164494
+MD5sum: 06f9ed66b2381fb5a4ea3ec4fe255b59
+SHA1: b469ae77ae382ba3bec98a7de41a3ca022dca003
+SHA256: 0d2502ee0ec62bbd46bf668b035660b6baa1f2a8460ee327ee9b53781af3c822
+Section: utils
+Priority: optional
+Homepage: https://github.com/inbjo/MirrorProxy
+Description: Standalone MirrorProxy source manager
+ Configure package managers and development tools to use MirrorProxy or
+ supported public mirrors, with safe preview, write, and rollback operations.
+
