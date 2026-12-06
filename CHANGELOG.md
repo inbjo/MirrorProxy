@@ -5,6 +5,13 @@ follow semantic versioning.
 
 ## [Unreleased]
 
+## [1.8.4] - 2026-12-06
+
+- Support Go module `@latest` lookups and enforce checksum database route validation.
+- Preserve configuration revisions through gzip reverse proxies when saving settings or starting Passkey registration.
+- Wait for the admin session check on refresh and improve the layout of existing IP access rules.
+- Update frontend dependencies to address published advisories and replace a yanked Rust dependency version.
+
 ## [1.8.3] - 2026-12-01
 
 - Bound HTTP method labels in Prometheus metrics to prevent unbounded label cardinality and memory exhaustion from arbitrary request methods. Thanks to @lml20000827 for reporting [GHSA-vh4g-fm5v-w9qf](https://github.com/inbjo/MirrorProxy/security/advisories/GHSA-vh4g-fm5v-w9qf).
