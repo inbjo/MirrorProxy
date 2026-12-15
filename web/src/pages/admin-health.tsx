@@ -3,12 +3,40 @@ import { ProCard, StatisticCard, ProTable } from '@ant-design/pro-components'
 import { UpstreamSelectionDetails } from '../source-details'
 import * as React from 'react'
 import { Database } from 'lucide-react'
-import { type SourceHealthReport, type Locale } from '../types'
+import { type AdminConfig, type SourceHealthReport, type Locale } from '../types'
 
-export function AdminSourceHealthPanel({ report, locale }: { report: SourceHealthReport | null; locale: Locale }) {
+function formatHealthInterval(intervalSecs: number, locale: Locale) {
+  if (intervalSecs % 3600 === 0) {
+    const hours = intervalSecs / 3600
+    return locale === 'zh' ? `每 ${hours} 小时` : `every ${hours} ${hours === 1 ? 'hour' : 'hours'}`
+  }
+  if (intervalSecs % 60 === 0) {
+    const minutes = intervalSecs / 60
+    return locale === 'zh' ? `每 ${minutes} 分钟` : `every ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`
+  }
+  return locale === 'zh' ? `每 ${intervalSecs} 秒` : `every ${intervalSecs} seconds`
+}
+
+export function AdminSourceHealthPanel({ report, config, locale }: { report: SourceHealthReport | null; config?: AdminConfig['source_health']; locale: Locale }) {
+  const autoEnabled = config?.enabled ?? true
+  const intervalLabel = formatHealthInterval(config?.interval_secs ?? 900, locale)
   const labels = locale === 'zh'
-    ? { healthy: '可用', degraded: '部分异常', unhealthy: '不可用', disabled: '未启用', unknown: '未检测', source: '镜像源', adapter: '适配器', result: '检测结果', latency: '耗时', checked: '检测时间', upstreams: '个上游', empty: '尚无检测结果，点击“立即检测”开始检查全部镜像源。', auto: '系统每 15 分钟逐个检测所有已配置上游；前台状态会同步更新。' }
-    : { healthy: 'Available', degraded: 'Degraded', unhealthy: 'Unavailable', disabled: 'Disabled', unknown: 'Not checked', source: 'Source', adapter: 'Adapter', result: 'Result', latency: 'Latency', checked: 'Checked', upstreams: 'upstreams', empty: 'No results yet. Run a check to probe every configured upstream.', auto: 'Every configured upstream is checked individually every 15 minutes; the public catalog follows the latest result.' }
+    ? {
+        healthy: '可用', degraded: '部分异常', unhealthy: '不可用', disabled: '未启用', unknown: '未检测',
+        source: '镜像源', adapter: '适配器', result: '检测结果', latency: '耗时', checked: '检测时间', upstreams: '个上游',
+        empty: '尚无检测结果，点击“立即检测”开始检查全部镜像源。',
+        auto: autoEnabled
+          ? `系统${intervalLabel}自动检测已配置上游（相同上游探针自动去重）；前台状态会同步更新。`
+          : '自动健康检查已关闭，可在“高级设置 > 镜像源”中调整，或随时点击“立即检测”手动检查。',
+      }
+    : {
+        healthy: 'Available', degraded: 'Degraded', unhealthy: 'Unavailable', disabled: 'Disabled', unknown: 'Not checked',
+        source: 'Source', adapter: 'Adapter', result: 'Result', latency: 'Latency', checked: 'Checked', upstreams: 'upstreams',
+        empty: 'No results yet. Run a check to probe every configured upstream.',
+        auto: autoEnabled
+          ? `Configured upstreams are probed ${intervalLabel} (duplicate probes are deduplicated); the public catalog follows the latest result.`
+          : 'Automatic health checks are disabled. Adjust this under Advanced > Mirror sources, or run a manual check anytime.',
+      }
   const items = React.useMemo(() => [...(report?.items ?? [])].sort((left, right) => {
     const rank: Record<string, number> = { unhealthy: 0, degraded: 1, healthy: 2, disabled: 3 }
     return (rank[left.status] ?? 3) - (rank[right.status] ?? 3) || left.target_code.localeCompare(right.target_code)

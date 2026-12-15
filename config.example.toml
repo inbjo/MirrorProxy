@@ -137,6 +137,20 @@ strategy = "ordered"
 failure_threshold = 3
 cooldown_secs = 30
 
+# Automatic upstream health checks. Identical upstream probes (for example
+# pip/uv/poetry/pdm or npm/bun) are deduplicated within each check run.
+# Manual checks from the admin console remain available when enabled = false.
+[source_health]
+enabled = true
+# Interval in seconds (between 60 and 604800). Default is 900 (15 minutes).
+interval_secs = 900
+# Optional custom User-Agent header for health check probes (empty uses MirrorProxy/<version>).
+user_agent = ""
+# Environment equivalents:
+# MIRRORPROXY_SOURCE_HEALTH_ENABLED=true
+# MIRRORPROXY_SOURCE_HEALTH_INTERVAL_SECS=900
+# MIRRORPROXY_SOURCE_HEALTH_USER_AGENT=
+
 # Optional single proxy for every mirror-upstream HTTP request. socks5 resolves
 # DNS locally; socks5h delegates DNS resolution to the proxy. The same settings
 # are available under Admin > Advanced settings and apply immediately. The

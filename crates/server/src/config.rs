@@ -45,6 +45,8 @@ pub struct Config {
     #[serde(default)]
     pub upstream_selection: UpstreamSelectionConfig,
     #[serde(default)]
+    pub source_health: SourceHealthConfig,
+    #[serde(default)]
     pub rate_limit: RateLimitConfig,
     #[serde(default)]
     pub cache: CacheConfig,
@@ -359,6 +361,21 @@ pub struct UpstreamSelectionConfig {
     pub failure_threshold: u32,
     #[serde(default = "default_upstream_cooldown_secs")]
     pub cooldown_secs: u64,
+}
+
+pub const DEFAULT_SOURCE_HEALTH_INTERVAL_SECS: u64 = 15 * 60;
+pub const MIN_SOURCE_HEALTH_INTERVAL_SECS: u64 = 60;
+pub const MAX_SOURCE_HEALTH_INTERVAL_SECS: u64 = 7 * 24 * 60 * 60;
+pub const MAX_SOURCE_HEALTH_USER_AGENT_LEN: usize = 256;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SourceHealthConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_source_health_interval_secs")]
+    pub interval_secs: u64,
+    #[serde(default)]
+    pub user_agent: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -840,6 +857,20 @@ impl Config {
                 self.upstream_selection.cooldown_secs = cooldown;
             }
         }
+        if let Ok(value) = std::env::var("MIRRORPROXY_SOURCE_HEALTH_ENABLED") {
+            self.source_health.enabled = matches!(
+                value.to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            );
+        }
+        if let Ok(value) = std::env::var("MIRRORPROXY_SOURCE_HEALTH_INTERVAL_SECS") {
+            if let Ok(interval_secs) = value.parse() {
+                self.source_health.interval_secs = interval_secs;
+            }
+        }
+        if let Ok(value) = std::env::var("MIRRORPROXY_SOURCE_HEALTH_USER_AGENT") {
+            self.source_health.user_agent = value;
+        }
         if let Ok(value) = std::env::var("MIRRORPROXY_RATE_LIMIT_ENABLED") {
             self.rate_limit.enabled = matches!(
                 value.to_ascii_lowercase().as_str(),
@@ -1203,6 +1234,22 @@ impl Config {
         }
         if self.upstream_selection.cooldown_secs == 0 {
             anyhow::bail!("upstream_selection.cooldown_secs must be greater than 0");
+        }
+        if !(MIN_SOURCE_HEALTH_INTERVAL_SECS..=MAX_SOURCE_HEALTH_INTERVAL_SECS)
+            .contains(&self.source_health.interval_secs)
+        {
+            anyhow::bail!(
+                "source_health.interval_secs must be between {MIN_SOURCE_HEALTH_INTERVAL_SECS} and {MAX_SOURCE_HEALTH_INTERVAL_SECS}"
+            );
+        }
+        let health_ua = self.source_health.user_agent.trim();
+        if health_ua.len() > MAX_SOURCE_HEALTH_USER_AGENT_LEN {
+            anyhow::bail!(
+                "source_health.user_agent must be at most {MAX_SOURCE_HEALTH_USER_AGENT_LEN} bytes"
+            );
+        }
+        if !health_ua.is_empty() && reqwest::header::HeaderValue::from_str(health_ua).is_err() {
+            anyhow::bail!("source_health.user_agent must be a valid HTTP header value");
         }
         if self.rate_limit.enabled && self.rate_limit.requests_per_minute == 0 {
             anyhow::bail!("rate_limit.requests_per_minute must be greater than 0 when enabled");
@@ -1599,6 +1646,7 @@ impl Default for Config {
             oci_token_issuers: default_oci_token_issuers(),
             timeout: TimeoutConfig::default(),
             upstream_selection: UpstreamSelectionConfig::default(),
+            source_health: SourceHealthConfig::default(),
             rate_limit: RateLimitConfig::default(),
             cache: CacheConfig::default(),
             geoip: GeoIpConfig::default(),
@@ -1802,6 +1850,16 @@ impl Default for UpstreamSelectionConfig {
             strategy: default_upstream_selection_strategy(),
             failure_threshold: default_upstream_failure_threshold(),
             cooldown_secs: default_upstream_cooldown_secs(),
+        }
+    }
+}
+
+impl Default for SourceHealthConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            interval_secs: default_source_health_interval_secs(),
+            user_agent: String::new(),
         }
     }
 }
@@ -2842,6 +2900,10 @@ fn default_upstream_failure_threshold() -> u32 {
 
 fn default_upstream_cooldown_secs() -> u64 {
     30
+}
+
+fn default_source_health_interval_secs() -> u64 {
+    DEFAULT_SOURCE_HEALTH_INTERVAL_SECS
 }
 
 fn default_rate_limit_requests_per_minute() -> u32 {
@@ -3957,5 +4019,35 @@ insecure_skip_verify = true
         assert!(old.description.contains("MCP"));
         assert!(old.keywords.contains(&"AI Skill".to_string()));
         assert!(old.validate().is_ok());
+    }
+
+    #[test]
+    fn validates_source_health_configuration() {
+        let mut config = Config::default();
+        assert!(config.source_health.enabled);
+        assert_eq!(
+            config.source_health.interval_secs,
+            DEFAULT_SOURCE_HEALTH_INTERVAL_SECS
+        );
+        assert!(config.source_health.user_agent.is_empty());
+        assert!(config.validate().is_ok());
+
+        config.source_health.enabled = false;
+        config.source_health.interval_secs = 3600;
+        config.source_health.user_agent = "Mozilla/5.0 (compatible; HealthCheck/1.0)".to_string();
+        assert!(config.validate().is_ok());
+
+        config.source_health.interval_secs = MIN_SOURCE_HEALTH_INTERVAL_SECS - 1;
+        assert!(config.validate().is_err());
+
+        config.source_health.interval_secs = MAX_SOURCE_HEALTH_INTERVAL_SECS + 1;
+        assert!(config.validate().is_err());
+
+        config.source_health.interval_secs = DEFAULT_SOURCE_HEALTH_INTERVAL_SECS;
+        config.source_health.user_agent = "Bad\r\nHeader".to_string();
+        assert!(config.validate().is_err());
+
+        config.source_health.user_agent = "a".repeat(MAX_SOURCE_HEALTH_USER_AGENT_LEN + 1);
+        assert!(config.validate().is_err());
     }
 }

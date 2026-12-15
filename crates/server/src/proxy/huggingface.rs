@@ -185,11 +185,16 @@ pub(crate) async fn probe_endpoint(
     config: &Config,
     url: Url,
 ) -> Result<reqwest::Response, ProxyError> {
-    crate::build_streaming_upstream_client_builder(config)
+    let mut request = crate::build_streaming_upstream_client_builder(config)
         .map_err(|_| ProxyError::InvalidUrl)?
         .build()?
         .get(url)
-        .header(header::ACCEPT_ENCODING, "identity")
+        .header(header::ACCEPT_ENCODING, "identity");
+    let user_agent = config.source_health.user_agent.trim();
+    if !user_agent.is_empty() {
+        request = request.header(header::USER_AGENT, user_agent);
+    }
+    request
         .send()
         .await
         .map_err(|error| ProxyError::Upstream(error.without_url()))

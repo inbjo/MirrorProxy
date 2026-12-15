@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
@@ -9,15 +9,30 @@ use reqwest::{Method, Url};
 use serde::Serialize;
 
 use crate::{
-    config::{Config, Upstreams},
+    config::{Config, SourceHealthConfig, Upstreams},
     database::{SourceEndpointHealthRecord, SourceHealthRecord},
     proxy, AppState,
 };
 
-const CHECK_INTERVAL: Duration = Duration::from_secs(15 * 60);
 const INITIAL_CHECK_DELAY: Duration = Duration::from_secs(20);
+const WORKER_POLL_INTERVAL: Duration = Duration::from_secs(5);
 const CHECK_CONCURRENCY: usize = 8;
 static CHECK_RUNNING: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ProbeRequestKey {
+    huggingface: bool,
+    head: bool,
+    url: String,
+}
+
+#[derive(Clone, Debug)]
+struct ProbeOutcome {
+    http_status: Option<u16>,
+    has_www_authenticate: bool,
+    latency_ms: u64,
+    error: Option<String>,
+}
 
 #[derive(Clone, Copy, Debug)]
 struct ProbeSpec {
@@ -253,131 +268,418 @@ pub async fn run(state: AppState) -> anyhow::Result<SourceHealthReport> {
         .ok_or_else(|| anyhow::anyhow!("source health check is already running"))?;
     let config = state.config();
     let checked_at = chrono::Utc::now().timestamp();
+    let custom_list = custom_upstreams(&config.upstreams);
 
-    let mut records = stream::iter(PROBES.iter().copied())
-        .map(|probe| {
-            let state = state.clone();
-            let config = config.clone();
-            let enabled = config.is_enabled(probe.adapter);
-            async move {
-                if !enabled {
-                    return SourceHealthRecord {
-                        target_code: probe.target.to_string(),
-                        adapter: probe.adapter.to_string(),
-                        status: "disabled".to_string(),
-                        http_status: None,
-                        latency_ms: None,
-                        checked_at,
-                        error: None,
-                        endpoints: Vec::new(),
-                    };
+    // Collect every unique upstream request once so targets sharing the same
+    // probe endpoint (such as pip/uv/poetry/pdm or npm/bun) only hit the
+    // upstream once per check cycle.
+    let mut seen_keys = HashSet::new();
+    let mut unique_keys = Vec::new();
+    for probe in PROBES.iter().copied() {
+        if !config.is_enabled(probe.adapter) {
+            continue;
+        }
+        let Some(configured) = configured_upstream(&config.upstreams, probe) else {
+            continue;
+        };
+        let suffix = direct_path(probe);
+        for endpoint in split_endpoints(configured) {
+            if let Ok(url) = endpoint_url(endpoint, suffix) {
+                let key = ProbeRequestKey {
+                    huggingface: probe.adapter == "huggingface",
+                    head: probe.head,
+                    url: url.into(),
+                };
+                if seen_keys.insert(key.clone()) {
+                    unique_keys.push(key);
                 }
-                check_probe(&state, &config, probe, checked_at).await
+            }
+        }
+    }
+    if config.is_enabled("os") {
+        for (_, configured) in &custom_list {
+            for endpoint in split_endpoints(configured) {
+                if let Ok(url) = endpoint_url(endpoint, "") {
+                    let key = ProbeRequestKey {
+                        huggingface: false,
+                        head: false,
+                        url: url.into(),
+                    };
+                    if seen_keys.insert(key.clone()) {
+                        unique_keys.push(key);
+                    }
+                }
+            }
+        }
+    }
+
+    let outcomes = stream::iter(unique_keys)
+        .map(|key| {
+            let state = state.clone();
+            async move {
+                let outcome = execute_probe_request(&state, &key).await;
+                (key, outcome)
             }
         })
         .buffer_unordered(CHECK_CONCURRENCY)
-        .collect::<Vec<_>>()
+        .collect::<HashMap<_, _>>()
         .await;
 
-    let custom_records = stream::iter(custom_upstreams(&config.upstreams))
-        .map(|(target, configured)| {
-            let state = state.clone();
-            let target = target.to_string();
-            let configured = configured.to_string();
-            let enabled = config.is_enabled("os");
-            async move {
-                if !enabled {
-                    return SourceHealthRecord {
-                        target_code: target,
-                        adapter: "os".to_string(),
-                        status: "disabled".to_string(),
-                        http_status: None,
-                        latency_ms: None,
-                        checked_at,
-                        error: None,
-                        endpoints: Vec::new(),
-                    };
-                }
-                check_custom_upstream(&state, &target, &configured, checked_at).await
-            }
-        })
-        .buffer_unordered(CHECK_CONCURRENCY)
-        .collect::<Vec<_>>()
-        .await;
-    records.extend(custom_records);
+    let mut records = Vec::with_capacity(PROBES.len() + custom_list.len());
+    for probe in PROBES.iter().copied() {
+        if !config.is_enabled(probe.adapter) {
+            records.push(disabled_record(probe.target, probe.adapter, checked_at));
+            continue;
+        }
+        records.push(evaluate_probe(&config, probe, checked_at, &outcomes));
+    }
+
+    let os_enabled = config.is_enabled("os");
+    for (target, configured) in custom_list {
+        if !os_enabled {
+            records.push(disabled_record(&target, "os", checked_at));
+            continue;
+        }
+        records.push(evaluate_custom_upstream(
+            &target,
+            &configured,
+            checked_at,
+            &outcomes,
+        ));
+    }
 
     state.database.replace_source_health(&records).await?;
     report(&state, true).await
 }
 
+fn disabled_record(target: &str, adapter: &str, checked_at: i64) -> SourceHealthRecord {
+    SourceHealthRecord {
+        target_code: target.to_string(),
+        adapter: adapter.to_string(),
+        status: "disabled".to_string(),
+        http_status: None,
+        latency_ms: None,
+        checked_at,
+        error: None,
+        endpoints: Vec::new(),
+    }
+}
+
+fn split_endpoints(configured: &str) -> impl Iterator<Item = &str> {
+    configured
+        .split(',')
+        .map(str::trim)
+        .filter(|endpoint| !endpoint.is_empty())
+}
+
+fn should_run_automatic_check(
+    config: &SourceHealthConfig,
+    started_at: Instant,
+    last_run: Option<Instant>,
+    now: Instant,
+) -> bool {
+    if !config.enabled {
+        return false;
+    }
+    match last_run {
+        None => now.saturating_duration_since(started_at) >= INITIAL_CHECK_DELAY,
+        Some(previous) => {
+            now.saturating_duration_since(previous) >= Duration::from_secs(config.interval_secs)
+        }
+    }
+}
+
 pub fn spawn_worker(state: AppState) {
     tokio::spawn(async move {
-        tokio::time::sleep(INITIAL_CHECK_DELAY).await;
+        let started_at = Instant::now();
+        let mut last_run: Option<Instant> = None;
+        let mut ticker = tokio::time::interval(WORKER_POLL_INTERVAL);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
+            ticker.tick().await;
+            let config = state.config();
+            if !should_run_automatic_check(
+                &config.source_health,
+                started_at,
+                last_run,
+                Instant::now(),
+            ) {
+                continue;
+            }
             if let Err(error) = run(state.clone()).await {
                 if !error.to_string().contains("already running") {
                     tracing::warn!(%error, "automatic source health check failed");
                 }
             }
-            tokio::time::sleep(CHECK_INTERVAL).await;
+            last_run = Some(Instant::now());
         }
     });
 }
 
+async fn execute_probe_request(state: &AppState, key: &ProbeRequestKey) -> ProbeOutcome {
+    let started = Instant::now();
+    let parsed = match Url::parse(&key.url) {
+        Ok(url) => url,
+        Err(error) => {
+            return ProbeOutcome {
+                http_status: None,
+                has_www_authenticate: false,
+                latency_ms: started.elapsed().as_millis() as u64,
+                error: Some(short_error(error.to_string())),
+            };
+        }
+    };
+    let result = if key.huggingface {
+        proxy::huggingface::probe_endpoint(&state.config(), parsed).await
+    } else {
+        proxy::probe_endpoint(
+            state,
+            if key.head { Method::HEAD } else { Method::GET },
+            parsed,
+        )
+        .await
+    };
+    let latency_ms = started.elapsed().as_millis() as u64;
+    match result {
+        Ok(response) => ProbeOutcome {
+            http_status: Some(response.status().as_u16()),
+            has_www_authenticate: response
+                .headers()
+                .contains_key(reqwest::header::WWW_AUTHENTICATE),
+            latency_ms,
+            error: None,
+        },
+        Err(error) => ProbeOutcome {
+            http_status: match &error {
+                proxy::ProxyError::Upstream(error) => error.status().map(|status| status.as_u16()),
+                _ => None,
+            },
+            has_www_authenticate: false,
+            latency_ms,
+            error: Some(short_error(error.to_string())),
+        },
+    }
+}
+
+fn evaluate_probe(
+    config: &Config,
+    probe: ProbeSpec,
+    checked_at: i64,
+    outcomes: &HashMap<ProbeRequestKey, ProbeOutcome>,
+) -> SourceHealthRecord {
+    let Some(configured) = configured_upstream(&config.upstreams, probe) else {
+        return failed_record(probe, checked_at, "no upstream configured");
+    };
+    let suffix = direct_path(probe);
+    let endpoints = split_endpoints(configured)
+        .enumerate()
+        .map(|(position, configured_endpoint)| {
+            let endpoint = Url::parse(configured_endpoint)
+                .as_ref()
+                .map(redacted_endpoint)
+                .unwrap_or_else(|_| configured_endpoint.to_string());
+            match endpoint_url(configured_endpoint, suffix) {
+                Ok(url) => {
+                    let key = ProbeRequestKey {
+                        huggingface: probe.adapter == "huggingface",
+                        head: probe.head,
+                        url: url.into(),
+                    };
+                    match outcomes.get(&key) {
+                        Some(outcome) => endpoint_record_from_outcome(
+                            position as u32,
+                            endpoint,
+                            checked_at,
+                            outcome,
+                            |code, has_www_auth| {
+                                endpoint_status_is_healthy(probe, code, has_www_auth)
+                            },
+                        ),
+                        None => SourceEndpointHealthRecord {
+                            position: position as u32,
+                            endpoint,
+                            status: "unhealthy".to_string(),
+                            http_status: None,
+                            latency_ms: None,
+                            checked_at,
+                            error: Some("probe result missing".to_string()),
+                        },
+                    }
+                }
+                Err(error) => SourceEndpointHealthRecord {
+                    position: position as u32,
+                    endpoint,
+                    status: "unhealthy".to_string(),
+                    http_status: None,
+                    latency_ms: Some(0),
+                    checked_at,
+                    error: Some(short_error(error.to_string())),
+                },
+            }
+        })
+        .collect::<Vec<_>>();
+    summarize_endpoints(probe.target, probe.adapter, endpoints, checked_at)
+}
+
+fn evaluate_custom_upstream(
+    target: &str,
+    configured: &str,
+    checked_at: i64,
+    outcomes: &HashMap<ProbeRequestKey, ProbeOutcome>,
+) -> SourceHealthRecord {
+    let endpoints = split_endpoints(configured)
+        .enumerate()
+        .map(|(position, configured_endpoint)| {
+            let endpoint = Url::parse(configured_endpoint)
+                .as_ref()
+                .map(redacted_endpoint)
+                .unwrap_or_else(|_| configured_endpoint.to_string());
+            match endpoint_url(configured_endpoint, "") {
+                Ok(url) => {
+                    let key = ProbeRequestKey {
+                        huggingface: false,
+                        head: false,
+                        url: url.into(),
+                    };
+                    match outcomes.get(&key) {
+                        Some(outcome) => endpoint_record_from_outcome(
+                            position as u32,
+                            endpoint,
+                            checked_at,
+                            outcome,
+                            |code, _| (200..400).contains(&code),
+                        ),
+                        None => SourceEndpointHealthRecord {
+                            position: position as u32,
+                            endpoint,
+                            status: "unhealthy".to_string(),
+                            http_status: None,
+                            latency_ms: None,
+                            checked_at,
+                            error: Some("probe result missing".to_string()),
+                        },
+                    }
+                }
+                Err(error) => SourceEndpointHealthRecord {
+                    position: position as u32,
+                    endpoint,
+                    status: "unhealthy".to_string(),
+                    http_status: None,
+                    latency_ms: Some(0),
+                    checked_at,
+                    error: Some(short_error(error.to_string())),
+                },
+            }
+        })
+        .collect::<Vec<_>>();
+    summarize_endpoints(target, "os", endpoints, checked_at)
+}
+
+fn endpoint_record_from_outcome(
+    position: u32,
+    endpoint: String,
+    checked_at: i64,
+    outcome: &ProbeOutcome,
+    is_healthy: impl FnOnce(u16, bool) -> bool,
+) -> SourceEndpointHealthRecord {
+    if let Some(error) = &outcome.error {
+        return SourceEndpointHealthRecord {
+            position,
+            endpoint,
+            status: "unhealthy".to_string(),
+            http_status: outcome.http_status,
+            latency_ms: Some(outcome.latency_ms),
+            checked_at,
+            error: Some(error.clone()),
+        };
+    }
+    let Some(code) = outcome.http_status else {
+        return SourceEndpointHealthRecord {
+            position,
+            endpoint,
+            status: "unhealthy".to_string(),
+            http_status: None,
+            latency_ms: Some(outcome.latency_ms),
+            checked_at,
+            error: Some("missing HTTP status".to_string()),
+        };
+    };
+    let healthy = is_healthy(code, outcome.has_www_authenticate);
+    SourceEndpointHealthRecord {
+        position,
+        endpoint,
+        status: if healthy { "healthy" } else { "unhealthy" }.to_string(),
+        http_status: Some(code),
+        latency_ms: Some(outcome.latency_ms),
+        checked_at,
+        error: (!healthy).then(|| format!("HTTP {code}")),
+    }
+}
+
+#[cfg(test)]
 async fn check_probe(
     state: &AppState,
     config: &Config,
     probe: ProbeSpec,
     checked_at: i64,
 ) -> SourceHealthRecord {
-    let configured = configured_upstream(&config.upstreams, probe);
-    let Some(configured) = configured else {
+    let Some(configured) = configured_upstream(&config.upstreams, probe) else {
         return failed_record(probe, checked_at, "no upstream configured");
     };
     let suffix = direct_path(probe);
-    let configured_endpoints = configured
-        .split(',')
-        .map(str::trim)
-        .filter(|endpoint| !endpoint.is_empty())
-        .enumerate()
-        .map(|(position, endpoint)| (position as u32, endpoint.to_string()))
-        .collect::<Vec<_>>();
-    let endpoints =
-        stream::iter(configured_endpoints)
-            .map(|(position, endpoint)| {
-                let state = state.clone();
-                async move {
-                    check_endpoint(&state, probe, position, &endpoint, suffix, checked_at).await
-                }
-            })
-            .buffer_unordered(CHECK_CONCURRENCY)
-            .collect::<Vec<_>>()
-            .await;
-    summarize_endpoints(probe.target, probe.adapter, endpoints, checked_at)
+    let mut keys = Vec::new();
+    for endpoint in split_endpoints(configured) {
+        if let Ok(url) = endpoint_url(endpoint, suffix) {
+            keys.push(ProbeRequestKey {
+                huggingface: probe.adapter == "huggingface",
+                head: probe.head,
+                url: url.into(),
+            });
+        }
+    }
+    let outcomes = stream::iter(keys)
+        .map(|key| {
+            let state = state.clone();
+            async move {
+                let outcome = execute_probe_request(&state, &key).await;
+                (key, outcome)
+            }
+        })
+        .buffer_unordered(CHECK_CONCURRENCY)
+        .collect::<HashMap<_, _>>()
+        .await;
+    evaluate_probe(config, probe, checked_at, &outcomes)
 }
 
+#[cfg(test)]
 async fn check_custom_upstream(
     state: &AppState,
     target: &str,
     configured: &str,
     checked_at: i64,
 ) -> SourceHealthRecord {
-    let configured_endpoints = configured
-        .split(',')
-        .map(str::trim)
-        .filter(|endpoint| !endpoint.is_empty())
-        .enumerate()
-        .map(|(position, endpoint)| (position as u32, endpoint.to_string()))
-        .collect::<Vec<_>>();
-    let endpoints = stream::iter(configured_endpoints)
-        .map(|(position, endpoint)| {
+    let mut keys = Vec::new();
+    for endpoint in split_endpoints(configured) {
+        if let Ok(url) = endpoint_url(endpoint, "") {
+            keys.push(ProbeRequestKey {
+                huggingface: false,
+                head: false,
+                url: url.into(),
+            });
+        }
+    }
+    let outcomes = stream::iter(keys)
+        .map(|key| {
             let state = state.clone();
-            async move { check_custom_endpoint(&state, position, &endpoint, checked_at).await }
+            async move {
+                let outcome = execute_probe_request(&state, &key).await;
+                (key, outcome)
+            }
         })
         .buffer_unordered(CHECK_CONCURRENCY)
-        .collect::<Vec<_>>()
+        .collect::<HashMap<_, _>>()
         .await;
-    summarize_endpoints(target, "os", endpoints, checked_at)
+    evaluate_custom_upstream(target, configured, checked_at, &outcomes)
 }
 
 fn summarize_endpoints(
@@ -438,132 +740,6 @@ fn summarize_endpoints(
     }
 }
 
-async fn check_custom_endpoint(
-    state: &AppState,
-    position: u32,
-    configured: &str,
-    checked_at: i64,
-) -> SourceEndpointHealthRecord {
-    let started = Instant::now();
-    let parsed = endpoint_url(configured, "");
-    let endpoint = Url::parse(configured)
-        .as_ref()
-        .map(redacted_endpoint)
-        .unwrap_or_else(|_| configured.to_string());
-    let result = match parsed {
-        Ok(url) => proxy::probe_endpoint(state, Method::GET, url).await,
-        Err(error) => {
-            return SourceEndpointHealthRecord {
-                position,
-                endpoint,
-                status: "unhealthy".to_string(),
-                http_status: None,
-                latency_ms: Some(started.elapsed().as_millis() as u64),
-                checked_at,
-                error: Some(short_error(error.to_string())),
-            };
-        }
-    };
-    match result {
-        Ok(response) => {
-            let status = response.status();
-            let healthy = status.is_success() || status.is_redirection();
-            SourceEndpointHealthRecord {
-                position,
-                endpoint,
-                status: if healthy { "healthy" } else { "unhealthy" }.to_string(),
-                http_status: Some(status.as_u16()),
-                latency_ms: Some(started.elapsed().as_millis() as u64),
-                checked_at,
-                error: (!healthy).then(|| format!("HTTP {}", status.as_u16())),
-            }
-        }
-        Err(error) => SourceEndpointHealthRecord {
-            position,
-            endpoint,
-            status: "unhealthy".to_string(),
-            http_status: match &error {
-                proxy::ProxyError::Upstream(error) => error.status().map(|status| status.as_u16()),
-                _ => None,
-            },
-            latency_ms: Some(started.elapsed().as_millis() as u64),
-            checked_at,
-            error: Some(short_error(error.to_string())),
-        },
-    }
-}
-
-async fn check_endpoint(
-    state: &AppState,
-    probe: ProbeSpec,
-    position: u32,
-    configured: &str,
-    suffix: &str,
-    checked_at: i64,
-) -> SourceEndpointHealthRecord {
-    let started = Instant::now();
-    let parsed = endpoint_url(configured, suffix);
-    let endpoint = Url::parse(configured)
-        .as_ref()
-        .map(redacted_endpoint)
-        .unwrap_or_else(|_| configured.to_string());
-    let result = match parsed {
-        Ok(url) if probe.adapter == "huggingface" => {
-            proxy::huggingface::probe_endpoint(&state.config(), url).await
-        }
-        Ok(url) => {
-            proxy::probe_endpoint(
-                state,
-                if probe.head {
-                    Method::HEAD
-                } else {
-                    Method::GET
-                },
-                url,
-            )
-            .await
-        }
-        Err(error) => {
-            return SourceEndpointHealthRecord {
-                position,
-                endpoint,
-                status: "unhealthy".to_string(),
-                http_status: None,
-                latency_ms: Some(started.elapsed().as_millis() as u64),
-                checked_at,
-                error: Some(short_error(error.to_string())),
-            };
-        }
-    };
-    match result {
-        Ok(response) => {
-            let status = response.status();
-            let healthy = endpoint_response_is_healthy(probe, &response);
-            SourceEndpointHealthRecord {
-                position,
-                endpoint,
-                status: if healthy { "healthy" } else { "unhealthy" }.to_string(),
-                http_status: Some(status.as_u16()),
-                latency_ms: Some(started.elapsed().as_millis() as u64),
-                checked_at,
-                error: (!healthy).then(|| format!("HTTP {}", status.as_u16())),
-            }
-        }
-        Err(error) => SourceEndpointHealthRecord {
-            position,
-            endpoint,
-            status: "unhealthy".to_string(),
-            http_status: match &error {
-                proxy::ProxyError::Upstream(error) => error.status().map(|status| status.as_u16()),
-                _ => None,
-            },
-            latency_ms: Some(started.elapsed().as_millis() as u64),
-            checked_at,
-            error: Some(short_error(error.to_string())),
-        },
-    }
-}
-
 fn failed_record(probe: ProbeSpec, checked_at: i64, error: &str) -> SourceHealthRecord {
     SourceHealthRecord {
         target_code: probe.target.to_string(),
@@ -618,13 +794,11 @@ fn direct_path(probe: ProbeSpec) -> &'static str {
     probe.path.strip_prefix(prefix).unwrap_or(probe.path)
 }
 
-fn endpoint_response_is_healthy(probe: ProbeSpec, response: &reqwest::Response) -> bool {
-    response.status() == reqwest::StatusCode::OK
+fn endpoint_status_is_healthy(probe: ProbeSpec, status: u16, has_www_authenticate: bool) -> bool {
+    status == reqwest::StatusCode::OK.as_u16()
         || (matches!(probe.adapter, "oci" | "homebrew")
-            && response.status() == reqwest::StatusCode::UNAUTHORIZED
-            && response
-                .headers()
-                .contains_key(reqwest::header::WWW_AUTHENTICATE))
+            && status == reqwest::StatusCode::UNAUTHORIZED.as_u16()
+            && has_www_authenticate)
 }
 
 fn configured_upstream(upstreams: &Upstreams, probe: ProbeSpec) -> Option<&str> {
@@ -926,5 +1100,163 @@ mod tests {
         assert_eq!(record.status, "healthy");
         assert_eq!(record.endpoints[0].http_status, Some(401));
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn deduplicates_identical_upstream_probes_and_applies_custom_user_agent() {
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc, Mutex,
+        };
+
+        let pypi_hits = Arc::new(AtomicUsize::new(0));
+        let npm_hits = Arc::new(AtomicUsize::new(0));
+        let seen_user_agents = Arc::new(Mutex::new(Vec::<String>::new()));
+
+        let pypi_hits_handler = pypi_hits.clone();
+        let seen_ua_pypi = seen_user_agents.clone();
+        let pypi_app = Router::new().fallback(any(move |headers: axum::http::HeaderMap| {
+            let hits = pypi_hits_handler.clone();
+            let seen = seen_ua_pypi.clone();
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                if let Some(ua) = headers
+                    .get(axum::http::header::USER_AGENT)
+                    .and_then(|value| value.to_str().ok())
+                {
+                    seen.lock().unwrap().push(ua.to_string());
+                }
+                StatusCode::OK
+            }
+        }));
+        let pypi_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let pypi_addr = pypi_listener.local_addr().unwrap();
+        let pypi_server =
+            tokio::spawn(async move { axum::serve(pypi_listener, pypi_app).await.unwrap() });
+
+        let npm_hits_handler = npm_hits.clone();
+        let seen_ua_npm = seen_user_agents.clone();
+        let npm_app = Router::new().fallback(any(move |headers: axum::http::HeaderMap| {
+            let hits = npm_hits_handler.clone();
+            let seen = seen_ua_npm.clone();
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                if let Some(ua) = headers
+                    .get(axum::http::header::USER_AGENT)
+                    .and_then(|value| value.to_str().ok())
+                {
+                    seen.lock().unwrap().push(ua.to_string());
+                }
+                StatusCode::OK
+            }
+        }));
+        let npm_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let npm_addr = npm_listener.local_addr().unwrap();
+        let npm_server =
+            tokio::spawn(async move { axum::serve(npm_listener, npm_app).await.unwrap() });
+
+        let (database, _) = crate::database::Database::open(":memory:").await.unwrap();
+        let mut config = crate::config::Config {
+            enabled_proxies: vec!["pypi".to_string(), "npm".to_string()],
+            ..Default::default()
+        };
+        config.upstreams.pypi_simple = format!("http://{pypi_addr}/simple");
+        config.upstreams.npm = format!("http://{npm_addr}");
+        config.source_health.user_agent = "CustomHealthProbe/1.0".to_string();
+
+        let state = AppState {
+            runtime: crate::runtime::RuntimeState::from_parts(
+                Arc::new(std::sync::RwLock::new(Arc::new(config))),
+                Arc::new(std::sync::RwLock::new(reqwest::Client::new())),
+                Arc::new(std::sync::RwLock::new(None)),
+            ),
+            config_update: Default::default(),
+            maintenance: Default::default(),
+            downloads: Arc::new(crate::download::Runtime::default()),
+            doh_cache: Default::default(),
+            database: Arc::new(database),
+            rate_limiter: Arc::new(crate::RateLimiter::new()),
+            admin_login_limiter: Arc::new(crate::AdminLoginRateLimiter::new()),
+            discoverable_challenges: Default::default(),
+            observability: Arc::new(crate::observability::Observability::new().unwrap()),
+            geoip: Arc::new(crate::geoip::GeoIpService::new(
+                false,
+                "missing-v4.xdb".into(),
+                "missing-v6.xdb".into(),
+            )),
+            ip_access_policy: Arc::new(std::sync::RwLock::new(
+                crate::geoip::IpAccessPolicy::default(),
+            )),
+            acme: crate::test_acme_manager(),
+            acme_environment_managed: false,
+            upstream_selector: Arc::new(crate::upstream_selection::UpstreamSelector::default()),
+        };
+
+        let report = run(state).await.unwrap();
+        assert_eq!(pypi_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(npm_hits.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            seen_user_agents.lock().unwrap().as_slice(),
+            &["CustomHealthProbe/1.0", "CustomHealthProbe/1.0"]
+        );
+        for target in ["pip", "uv", "poetry", "pdm", "npm", "bun"] {
+            let item = report
+                .items
+                .iter()
+                .find(|record| record.target_code == target)
+                .unwrap_or_else(|| panic!("missing health record for {target}"));
+            assert_eq!(item.status, "healthy", "{target} should be healthy");
+            assert_eq!(item.endpoints[0].http_status, Some(200));
+        }
+
+        pypi_server.abort();
+        npm_server.abort();
+    }
+
+    #[test]
+    fn automatic_check_respects_enabled_flag_and_custom_interval() {
+        let start = Instant::now();
+        let disabled = SourceHealthConfig {
+            enabled: false,
+            interval_secs: 60,
+            user_agent: String::new(),
+        };
+        assert!(!should_run_automatic_check(
+            &disabled,
+            start,
+            None,
+            start + Duration::from_secs(3600)
+        ));
+
+        let custom = SourceHealthConfig {
+            enabled: true,
+            interval_secs: 3600,
+            user_agent: String::new(),
+        };
+        assert!(!should_run_automatic_check(
+            &custom,
+            start,
+            None,
+            start + Duration::from_secs(10)
+        ));
+        assert!(should_run_automatic_check(
+            &custom,
+            start,
+            None,
+            start + INITIAL_CHECK_DELAY
+        ));
+        let first_run = start + INITIAL_CHECK_DELAY;
+        assert!(!should_run_automatic_check(
+            &custom,
+            start,
+            Some(first_run),
+            first_run + Duration::from_secs(3599)
+        ));
+        assert!(should_run_automatic_check(
+            &custom,
+            start,
+            Some(first_run),
+            first_run + Duration::from_secs(3600)
+        ));
     }
 }

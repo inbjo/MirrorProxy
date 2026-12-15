@@ -239,6 +239,7 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
       upstream_tls: config.upstream_tls ?? { ca_certificates: [], insecure_skip_verify: false },
       doh: config.doh ?? { enabled: false, upstreams: ['https://1.1.1.1/dns-query'] },
       upstream_selection: config.upstream_selection ?? { strategy: 'ordered', failure_threshold: 3, cooldown_secs: 30 },
+      source_health: config.source_health ?? { enabled: true, interval_secs: 900, user_agent: '' },
       management: config.management ?? { enabled: false, listen_addr: '127.0.0.1:3001' },
       metrics: config.metrics ?? { local_only: true },
       alerts: config.alerts ?? { enabled: false, webhook_url: '', has_webhook_url: false, email_enabled: false, email_recipients: [], quota_percent: 80, source_failures: 3, cooldown_secs: 3600 },
@@ -599,6 +600,7 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
   const updateCache = (key: keyof AdminConfig['cache'], value: string | boolean | number) => setDraft((current) => current ? { ...current, cache: { ...current.cache, [key]: value } } : current)
   const updateAlerts = (key: keyof AdminConfig['alerts'], value: string | string[] | boolean | number) => setDraft((current) => current ? { ...current, alerts: { ...current.alerts, [key]: value } } : current)
   const updateUpstreamSelection = (key: keyof AdminConfig['upstream_selection'], value: string | number) => setDraft((current) => current ? { ...current, upstream_selection: { ...current.upstream_selection, [key]: value } as AdminConfig['upstream_selection'] } : current)
+  const updateSourceHealth = (key: keyof AdminConfig['source_health'], value: string | number | boolean) => setDraft((current) => current ? { ...current, source_health: { ...current.source_health, [key]: value } as AdminConfig['source_health'] } : current)
   const updateOutboundProxy = (key: keyof AdminConfig['outbound_proxy'], value: string | boolean | string[] | null) => setDraft((current) => current ? { ...current, outbound_proxy: { ...current.outbound_proxy, [key]: value } } : current)
   const updateUpstreamTls = (key: keyof AdminConfig['upstream_tls'], value: boolean | string[]) => setDraft((current) => current ? { ...current, upstream_tls: { ...current.upstream_tls, [key]: value } } : current)
   const toggleInsecureUpstreamTls = async (enabled: boolean) => {
@@ -719,7 +721,7 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
           <div className="stats-columns"><ProCard title={text.top}>{stats.targets.length ? stats.targets.map((target) => <div className="stat-row" key={target.target_code}><span>{target.target_code}</span><strong>{byteLabel(target.response_bytes)}</strong><small>{target.request_count} {text.requestLabel}</small></div>) : <p className="empty-stat">{text.noData}</p>}</ProCard><ProCard title={text.daily}>{stats.daily.length ? stats.daily.slice(-8).map((day) => <div className="stat-row" key={`${day.day}-${day.target_code}`}><span>{day.day.slice(5)} · {day.target_code}</span><strong>{byteLabel(day.response_bytes)}</strong><small>{day.error_count} {text.errorLabel}</small></div>) : <p className="empty-stat">{text.noData}</p>}</ProCard></div>
         </section> : null}
         {activeTab === 'downloads' ? <AdminDownloads locale={locale} /> : null}
-        {activeTab === 'health' ? <AdminSourceHealthPanel report={sourceHealth} locale={locale} /> : null}
+        {activeTab === 'health' ? <AdminSourceHealthPanel report={sourceHealth} config={savedDraft?.source_health} locale={locale} /> : null}
         {activeTab === 'geo' ? <AdminGeoTraffic locale={locale} /> : null}
         {activeTab === 'ip-access' ? <AdminIpAccess locale={locale} superAdmin={identity?.role === 'super_admin'} /> : null}
         {activeTab === 'access' ? <section className="admin-tab-panel settings-stack">
@@ -775,6 +777,10 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
                   <section className="runtime-config-group">
                     <div className="runtime-config-group-head"><div className="admin-heading-help"><h5>{locale === 'zh' ? '上游选择策略' : 'Upstream selection'}</h5><AdminHelp label={String(locale === 'zh' ? '上游选择策略' : 'Upstream selection') + (locale === 'zh' ? '说明' : ' help')}>{locale === 'zh' ? '顺序模式保持配置优先级；自适应模式根据失败熔断与响应延迟动态排序。' : 'Ordered mode preserves configured priority; adaptive mode ranks endpoints using circuit state and latency.'}</AdminHelp></div></div>
                     <div className="runtime-config-fields paired-fields"><label>{locale === 'zh' ? '策略' : 'Strategy'}<Choice value={draft.upstream_selection.strategy} onChange={(event) => updateUpstreamSelection('strategy', event.target.value)}><option value="ordered">{locale === 'zh' ? '顺序优先' : 'Ordered'}</option><option value="adaptive">{locale === 'zh' ? '自适应' : 'Adaptive'}</option></Choice></label><label>{locale === 'zh' ? '失败阈值' : 'Failure threshold'}<Field min="1" type="number" value={draft.upstream_selection.failure_threshold} onChange={(event) => updateUpstreamSelection('failure_threshold', Number(event.target.value))} /></label><label>{locale === 'zh' ? '熔断冷却（秒）' : 'Circuit cooldown (seconds)'}<Field min="1" type="number" value={draft.upstream_selection.cooldown_secs} onChange={(event) => updateUpstreamSelection('cooldown_secs', Number(event.target.value))} /></label></div>
+                  </section>
+                  <section className="runtime-config-group">
+                    <div className="runtime-config-group-head"><div className="admin-heading-help"><h5>{locale === 'zh' ? '上游健康检查' : 'Upstream health checks'}</h5><AdminHelp label={String(locale === 'zh' ? '上游健康检查' : 'Upstream health checks') + (locale === 'zh' ? '说明' : ' help')}>{locale === 'zh' ? '控制后台定时检测开关、检查间隔与探测请求 User-Agent；共享同一上游的探针会自动去重。关闭后仍可在“上游健康”页手动检测。' : 'Controls background health checks, interval, and probe User-Agent. Duplicate probes targeting the same upstream are deduplicated automatically; manual checks remain available when disabled.'}</AdminHelp></div></div>
+                    <div className="runtime-config-fields paired-fields"><label className="toggle-field"><Field type="checkbox" checked={draft.source_health.enabled} onChange={(event) => updateSourceHealth('enabled', event.target.checked)} />{locale === 'zh' ? '启用自动健康检查' : 'Enable automatic health checks'}</label><label>{locale === 'zh' ? '检查间隔（秒）' : 'Check interval (seconds)'}<Field min="60" max="604800" type="number" value={draft.source_health.interval_secs} onChange={(event) => updateSourceHealth('interval_secs', Number(event.target.value))} /></label><label className="wide-field">{locale === 'zh' ? '探测 User-Agent（留空使用默认值）' : 'Probe User-Agent (blank uses default)'}<Field maxLength={256} placeholder="MirrorProxy" value={draft.source_health.user_agent} onChange={(event) => updateSourceHealth('user_agent', event.target.value)} /></label></div>
                   </section>
                   </div>
                 </Panel>

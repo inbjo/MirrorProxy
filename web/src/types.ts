@@ -53,6 +53,7 @@ export type AdminConfig = Omit<PublicConfig, 'quota' | 'user_access' | 'site'> &
   upstreams: Record<string, string | Record<string, string>>
   timeout: { request_secs: number }
   upstream_selection: { strategy: 'ordered' | 'adaptive'; failure_threshold: number; cooldown_secs: number }
+  source_health: { enabled: boolean; interval_secs: number; user_agent: string }
   alerts: { enabled: boolean; webhook_url: string; has_webhook_url: boolean; email_enabled: boolean; email_recipients: string[]; quota_percent: number; source_failures: number; cooldown_secs: number }
   outbound_proxy: {
     enabled: boolean

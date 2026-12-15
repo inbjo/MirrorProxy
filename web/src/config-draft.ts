@@ -11,7 +11,7 @@ export const CONFIG_SCOPES = {
   security: { webauthn: true },
   network: { trusted_proxies: true, forward_client_authorization: true, outbound_proxy: true, upstream_tls: true },
   doh: { doh: true },
-  upstreams: { enabled_proxies: true, upstreams: true, upstream_selection: true },
+  upstreams: { enabled_proxies: true, upstreams: true, upstream_selection: true, source_health: true },
   runtime: {
     rate_limit: true, metrics: true, cache: true,
     quota: ['request_event_retention_days'],
@@ -61,7 +61,7 @@ export function mergeSavedConfig<T extends object>(current: T | null, submitted:
 
 export function configSectionLabel(key: string, zh: boolean): string {
   const labels: Record<string, [string, string]> = {
-    site: ['站点信息', 'Site identity'], public_base_url: ['公开地址', 'Public URL'], doh: ['DNS 代理', 'DNS proxy'], quota: ['流量配额', 'Traffic quotas'], alerts: ['运行告警', 'Alerts'], upstreams: ['镜像上游', 'Mirror upstreams'], upstream_selection: ['上游策略', 'Upstream selection'], outbound_proxy: ['出站代理', 'Outbound proxy'], upstream_tls: ['上游 TLS', 'Upstream TLS'], trusted_proxies: ['可信代理', 'Trusted proxies'], forward_client_authorization: ['凭据转发', 'Credential forwarding'], cache: ['缓存', 'Cache'], rate_limit: ['请求限流', 'Request limits'], metrics: ['监控', 'Metrics'], geoip: ['IP 定位（需重启）', 'GeoIP (restart required)'], user_access: ['用户访问', 'User access'], registration: ['注册', 'Registration'], webauthn: ['Passkey', 'Passkeys'], enabled_proxies: ['启用的软件源', 'Enabled sources'], timeout: ['请求超时', 'Request timeout'], download: ['自定义下载', 'Custom downloads'],
+    site: ['站点信息', 'Site identity'], public_base_url: ['公开地址', 'Public URL'], doh: ['DNS 代理', 'DNS proxy'], quota: ['流量配额', 'Traffic quotas'], alerts: ['运行告警', 'Alerts'], upstreams: ['镜像上游', 'Mirror upstreams'], upstream_selection: ['上游策略', 'Upstream selection'], source_health: ['上游健康检查', 'Source health checks'], outbound_proxy: ['出站代理', 'Outbound proxy'], upstream_tls: ['上游 TLS', 'Upstream TLS'], trusted_proxies: ['可信代理', 'Trusted proxies'], forward_client_authorization: ['凭据转发', 'Credential forwarding'], cache: ['缓存', 'Cache'], rate_limit: ['请求限流', 'Request limits'], metrics: ['监控', 'Metrics'], geoip: ['IP 定位（需重启）', 'GeoIP (restart required)'], user_access: ['用户访问', 'User access'], registration: ['注册', 'Registration'], webauthn: ['Passkey', 'Passkeys'], enabled_proxies: ['启用的软件源', 'Enabled sources'], timeout: ['请求超时', 'Request timeout'], download: ['自定义下载', 'Custom downloads'],
   }
   return labels[key]?.[zh ? 0 : 1] ?? (zh ? '其他设置' : 'Other settings')
 }

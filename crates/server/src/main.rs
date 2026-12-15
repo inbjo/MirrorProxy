@@ -1373,6 +1373,21 @@ fn config_set_spec(key: &str) -> Option<ConfigSetSpec> {
             "upstream_selection.cooldown_secs",
             ConfigValueKind::PositiveU64,
         ),
+        "source_health.enabled" => (
+            "source_health.enabled",
+            "source_health.enabled",
+            ConfigValueKind::Bool,
+        ),
+        "source_health.interval_secs" => (
+            "source_health.interval_secs",
+            "source_health.interval_secs",
+            ConfigValueKind::PositiveU64,
+        ),
+        "source_health.user_agent" => (
+            "source_health.user_agent",
+            "source_health.user_agent",
+            ConfigValueKind::String,
+        ),
         "rate_limit.enabled" => (
             "rate_limit.enabled",
             "rate_limit.enabled",
@@ -1645,6 +1660,9 @@ fn config_value(config: &Config, key: &str) -> Option<String> {
         "upstream_selection.cooldown_secs" => {
             Some(config.upstream_selection.cooldown_secs.to_string())
         }
+        "source_health.enabled" => Some(config.source_health.enabled.to_string()),
+        "source_health.interval_secs" => Some(config.source_health.interval_secs.to_string()),
+        "source_health.user_agent" => Some(config.source_health.user_agent.clone()),
         "rate_limit.enabled" => Some(config.rate_limit.enabled.to_string()),
         "rate_limit.requests_per_minute" => Some(config.rate_limit.requests_per_minute.to_string()),
         "cache.enabled" => Some(config.cache.enabled.to_string()),
@@ -1760,6 +1778,9 @@ fn config_entries(config: &Config) -> Vec<(String, String)> {
         "upstream_selection.strategy",
         "upstream_selection.failure_threshold",
         "upstream_selection.cooldown_secs",
+        "source_health.enabled",
+        "source_health.interval_secs",
+        "source_health.user_agent",
         "rate_limit.enabled",
         "rate_limit.requests_per_minute",
         "cache.enabled",

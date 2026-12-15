@@ -529,10 +529,17 @@ pub(crate) async fn probe_endpoint(
     url: Url,
 ) -> Result<reqwest::Response, ProxyError> {
     let config = state.config();
+    let mut headers = HeaderMap::new();
+    let user_agent = config.source_health.user_agent.trim();
+    if !user_agent.is_empty() {
+        if let Ok(value) = HeaderValue::from_str(user_agent) {
+            headers.insert(reqwest::header::USER_AGENT, value);
+        }
+    }
     send_upstream_request(
         &state.client(),
         &config,
-        upstream_request(&state.client(), method, url, &HeaderMap::new(), &config),
+        upstream_request(&state.client(), method, url, &headers, &config),
     )
     .await
 }
