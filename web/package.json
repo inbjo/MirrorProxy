@@ -33,7 +33,7 @@
     "@types/react-dom": "^19.0.0",
     "jsdom": "^29.1.1",
     "vitest": "5.0.5",
-    "vite": "8.1.6",
+    "vite": "8.1.7",
     "@types/node": "^24.0.0",
     "cross-env": "10.1.0",
     "crypto-browserify": "file:build/no-node-crypto"
