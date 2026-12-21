@@ -33,7 +33,7 @@
     "@types/react-dom": "^19.0.0",
     "jsdom": "^29.1.1",
     "vitest": "5.0.5",
-    "vite": "8.1.6",
+    "vite": "8.1.7",
     "@types/node": "^24.0.0",
     "cross-env": "10.1.0",
     "crypto-browserify": "file:build/no-node-crypto"
@@ -48,7 +48,7 @@
     "axios@<0.34.0": "0.34.0",
     "path-to-regexp@>=1 <1.9.0": "1.9.0",
     "postcss@>=8 <8.5.23": "8.5.31",
-    "vite@>=7 <7.3.7": "7.3.7",
+    "vite@>=7 <7.3.8": "7.3.8",
     "@babel/core@>=7 <7.29.6": "7.29.7",
     "@babel/runtime@>=7 <7.26.10": "7.29.7",
     "decode-uri-component@<=0.4.2": "0.5.1",
@@ -79,7 +79,10 @@
     "glob@>=9 <14.0.7": "14.0.7",
     "minimatch@>=9 <11.0.10": "11.0.10",
     "terser@>=5 <5.51.3": "5.51.4",
-    "css-what@>=2 <8.1.0": "8.1.0"
+    "css-what@>=2 <8.1.0": "8.1.0",
+    "semver@<5.7.3": "5.7.3",
+    "semver@>=6 <6.3.2": "6.3.2",
+    "semver@>=7 <7.8.6": "7.8.6"
   },
   "allowScripts": {
     "esbuild@0.25.12": true,
