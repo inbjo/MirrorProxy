@@ -293,7 +293,12 @@ async fn fetch_bearer_token(
     challenge: &BearerChallenge,
 ) -> Result<String, ProxyError> {
     let mut url = validate_bearer_realm(config, registry, challenged_url, &challenge.realm)?;
-    let resolved = public_destination_addresses(&url).await?;
+    let delegate_dns = should_delegate_dns_to_outbound_proxy(config, &url);
+    let resolved = if delegate_dns {
+        None
+    } else {
+        Some(public_destination_addresses(&url).await?)
+    };
     if let Some(service) = challenge.service.as_deref() {
         url.query_pairs_mut().append_pair("service", service);
     }
@@ -302,11 +307,13 @@ async fn fetch_bearer_token(
     }
 
     let host = url.host_str().ok_or(ProxyError::InvalidUrl)?;
-    let client = crate::build_upstream_client_builder(config)
+    let mut client_builder = crate::build_upstream_client_builder(config)
         .map_err(|_| ProxyError::InvalidUrl)?
-        .redirect(reqwest::redirect::Policy::none())
-        .resolve_to_addrs(host, &resolved)
-        .build()?;
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(resolved) = resolved.as_deref() {
+        client_builder = client_builder.resolve_to_addrs(host, resolved);
+    }
+    let client = client_builder.build()?;
     let response = client.get(url).send().await?.error_for_status()?;
     let bytes = super::read_metadata(response, 1024 * 1024).await?;
     let value: serde_json::Value =
@@ -326,13 +333,24 @@ fn validate_bearer_realm(
     challenged_url: &Url,
     realm: &str,
 ) -> Result<Url, ProxyError> {
-    let url = Url::parse(realm).map_err(|_| ProxyError::InvalidUrl)?;
+    let url = Url::parse(realm).map_err(|_| {
+        tracing::warn!(
+            registry = registry.config_name(),
+            "rejected unparseable OCI bearer token realm"
+        );
+        ProxyError::InvalidUrl
+    })?;
     if url.scheme() != "https"
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
         || url.fragment().is_some()
     {
+        tracing::warn!(
+            registry = registry.config_name(),
+            realm_scheme = url.scheme(),
+            "rejected OCI bearer token realm with invalid scheme, credentials, or fragment"
+        );
         return Err(ProxyError::InvalidUrl);
     }
 
@@ -344,7 +362,16 @@ fn validate_bearer_realm(
             .flatten()
             .filter_map(|issuer| Url::parse(issuer).ok())
             .any(|issuer| same_origin(&url, &issuer));
-    allowed.then_some(url).ok_or(ProxyError::UnsupportedTarget)
+    if !allowed {
+        tracing::warn!(
+            registry = registry.config_name(),
+            realm_origin = %url.origin().ascii_serialization(),
+            challenged_origin = %challenged_url.origin().ascii_serialization(),
+            "rejected OCI bearer token realm not allowed by [oci_token_issuers]"
+        );
+        return Err(ProxyError::UnsupportedTarget);
+    }
+    Ok(url)
 }
 
 fn same_origin(left: &Url, right: &Url) -> bool {
@@ -359,26 +386,116 @@ pub(super) async fn public_destination_addresses(
     let host = url.host_str().ok_or(ProxyError::InvalidUrl)?;
     let port = url.port_or_known_default().ok_or(ProxyError::InvalidUrl)?;
     if let Ok(address) = host.parse::<IpAddr>() {
-        return is_public_address(address)
-            .then_some(vec![std::net::SocketAddr::new(address, port)])
-            .ok_or(ProxyError::UnsupportedTarget);
+        if is_public_address(address) {
+            return Ok(vec![std::net::SocketAddr::new(address, port)]);
+        }
+        tracing::warn!(
+            host,
+            port,
+            "rejected non-public IP address for upstream destination"
+        );
+        return Err(ProxyError::UnsupportedTarget);
     }
 
-    let addresses = tokio::time::timeout(
+    let lookup = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         tokio::net::lookup_host((host, port)),
     )
-    .await
-    .map_err(|_| ProxyError::InvalidUrl)?
-    .map_err(|_| ProxyError::InvalidUrl)?
-    .take(64)
-    .collect::<Vec<_>>();
-    (!addresses.is_empty()
-        && addresses
+    .await;
+    let addresses = match lookup {
+        Ok(Ok(resolved)) => resolved.take(64).collect::<Vec<_>>(),
+        Ok(Err(error)) => {
+            tracing::warn!(host, port, %error, "DNS lookup failed for upstream destination");
+            return Err(ProxyError::InvalidUrl);
+        }
+        Err(_) => {
+            tracing::warn!(host, port, "DNS lookup timed out for upstream destination");
+            return Err(ProxyError::InvalidUrl);
+        }
+    };
+    if addresses.is_empty()
+        || !addresses
             .iter()
-            .all(|address| is_public_address(address.ip())))
-    .then_some(addresses)
-    .ok_or(ProxyError::UnsupportedTarget)
+            .all(|address| is_public_address(address.ip()))
+    {
+        let rejected_ips = addresses
+            .iter()
+            .filter(|address| !is_public_address(address.ip()))
+            .map(|address| address.ip().to_string())
+            .collect::<Vec<_>>();
+        tracing::warn!(
+            host,
+            port,
+            resolved_count = addresses.len(),
+            ?rejected_ips,
+            "rejected upstream destination resolving to empty or non-public IP addresses"
+        );
+        return Err(ProxyError::UnsupportedTarget);
+    }
+    Ok(addresses)
+}
+
+pub(super) fn should_delegate_dns_to_outbound_proxy(
+    config: &crate::config::Config,
+    url: &Url,
+) -> bool {
+    if !config.outbound_proxy.enabled {
+        return false;
+    }
+    let Ok(proxy_url) = Url::parse(&config.outbound_proxy.url) else {
+        return false;
+    };
+    // Only proxy schemes that perform remote DNS resolution should bypass local
+    // DNS lookup. Plain socks5 resolves DNS locally.
+    if !matches!(proxy_url.scheme(), "http" | "https" | "socks5h") {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    // Literal IP addresses never need DNS and are always validated locally.
+    if host.parse::<IpAddr>().is_ok() {
+        return false;
+    }
+    if !is_public_domain_name(host) {
+        return false;
+    }
+    !host_matches_no_proxy(host, &config.outbound_proxy.no_proxy)
+}
+
+fn is_public_domain_name(host: &str) -> bool {
+    let normalized = host.trim_end_matches('.').to_ascii_lowercase();
+    normalized.contains('.')
+        && normalized != "localhost"
+        && !normalized.ends_with(".localhost")
+        && !normalized.ends_with(".local")
+        && !normalized.ends_with(".internal")
+        && !normalized.ends_with(".home.arpa")
+}
+
+fn host_matches_no_proxy(host: &str, no_proxy: &[String]) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    no_proxy.iter().any(|raw| {
+        let entry = raw.trim().to_ascii_lowercase();
+        if entry.is_empty() {
+            return false;
+        }
+        if entry == "*" {
+            return true;
+        }
+        // Fail closed on host match even if a port suffix was specified.
+        let pattern = if entry.starts_with('[') {
+            entry
+                .split(']')
+                .next()
+                .map(|part| part.trim_start_matches('['))
+                .unwrap_or(&entry)
+        } else {
+            entry.split(':').next().unwrap_or(&entry)
+        };
+        let domain = pattern.trim_start_matches('.').trim_end_matches('.');
+        !domain.is_empty() && (host == domain || host.ends_with(&format!(".{domain}")))
+    })
 }
 
 fn is_public_address(address: IpAddr) -> bool {
@@ -635,6 +752,67 @@ mod tests {
         }
         for address in ["1.1.1.1", "2606:4700:4700::1111"] {
             assert!(is_public_address(address.parse().unwrap()), "{address}");
+        }
+    }
+
+    #[test]
+    fn delegates_oci_token_dns_only_for_remote_resolving_outbound_proxies() {
+        let token_url = Url::parse("https://auth.docker.io/token").unwrap();
+        let literal_ip_url = Url::parse("https://127.0.0.1/token").unwrap();
+        let public_ip_url = Url::parse("https://1.1.1.1/token").unwrap();
+
+        let mut config = crate::config::Config::default();
+        assert!(!should_delegate_dns_to_outbound_proxy(&config, &token_url));
+
+        config.outbound_proxy.enabled = true;
+        for scheme in [
+            "http://127.0.0.1:7890",
+            "https://proxy.example:8443",
+            "socks5h://127.0.0.1:1080",
+        ] {
+            config.outbound_proxy.url = scheme.to_string();
+            assert!(
+                should_delegate_dns_to_outbound_proxy(&config, &token_url),
+                "{scheme} should delegate DNS"
+            );
+            assert!(
+                !should_delegate_dns_to_outbound_proxy(&config, &literal_ip_url),
+                "literal private IP must stay locally validated"
+            );
+            assert!(
+                !should_delegate_dns_to_outbound_proxy(&config, &public_ip_url),
+                "literal public IP needs no DNS delegation"
+            );
+            for internal in [
+                "https://localhost/token",
+                "https://sub.localhost/token",
+                "https://service.local/token",
+                "https://metadata.google.internal/token",
+                "https://intranet/token",
+            ] {
+                let internal_url = Url::parse(internal).unwrap();
+                assert!(
+                    !should_delegate_dns_to_outbound_proxy(&config, &internal_url),
+                    "internal hostname {internal} must not bypass local validation"
+                );
+            }
+        }
+
+        config.outbound_proxy.url = "socks5://127.0.0.1:1080".to_string();
+        assert!(!should_delegate_dns_to_outbound_proxy(&config, &token_url));
+
+        config.outbound_proxy.url = "socks5h://127.0.0.1:1080".to_string();
+        for no_proxy in [
+            vec!["auth.docker.io".to_string()],
+            vec![".docker.io".to_string()],
+            vec!["docker.io:443".to_string()],
+            vec!["*".to_string()],
+        ] {
+            config.outbound_proxy.no_proxy = no_proxy.clone();
+            assert!(
+                !should_delegate_dns_to_outbound_proxy(&config, &token_url),
+                "no_proxy {no_proxy:?} must disable DNS delegation"
+            );
         }
     }
 }

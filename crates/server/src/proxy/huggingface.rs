@@ -302,12 +302,9 @@ async fn forward(
             .no_gzip()
             .no_brotli()
             .no_deflate();
-        if !explicit_ip_origin {
-            // A remote outbound proxy may resolve DNS itself. Preserve the
-            // existing fail-closed policy instead of bypassing DNS pinning.
-            if config.outbound_proxy.enabled {
-                return Err(ProxyError::UnsafeRedirect);
-            }
+        if !explicit_ip_origin
+            && !super::oci::should_delegate_dns_to_outbound_proxy(config, &target)
+        {
             let addresses = super::oci::public_destination_addresses(&target)
                 .await
                 .map_err(|_| ProxyError::UnsafeRedirect)?;

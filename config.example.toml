@@ -53,8 +53,9 @@ requests_per_minute = 2000
 # 5xx responses. Protocol-success and authentication responses are preserved.
 # Redirects to a different destination are followed only after public-address
 # validation and DNS pinning. Private IP redirects stay within an explicitly
-# configured IP origin; redirects through an outbound proxy are restricted to
-# that same IP origin because the proxy controls target DNS resolution.
+# configured IP origin. When an http/https/socks5h outbound proxy is enabled,
+# public-domain redirects delegate DNS resolution to the proxy (ensure the
+# proxy itself enforces internal network isolation).
 github = "https://github.com"
 github_raw = "https://raw.githubusercontent.com"
 packagist = "https://repo.packagist.org"
@@ -89,7 +90,8 @@ texlive = "https://mirrors.ctan.org/systems/texlive/tlnet"
 winget = "https://cdn.winget.microsoft.com"
 # Public HTTP downloads only; no server cache. Clients must set HF_HUB_DISABLE_XET=1.
 # Uses timeout.request_secs as connect/read idle timeout, without a total deadline.
-# HF CDN redirects need direct egress (outbound-proxy redirects remain fail-closed).
+# HF CDN redirects follow allowlisted public hosts (using remote DNS when an
+# http/https/socks5h outbound proxy is enabled).
 huggingface = "https://huggingface.co"
 elpa = "https://elpa.gnu.org/packages"
 nix = "https://cache.nixos.org"

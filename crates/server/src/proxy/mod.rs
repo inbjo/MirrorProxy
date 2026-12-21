@@ -461,31 +461,24 @@ pub(crate) async fn send_upstream_request(
                 .host_str()
                 .and_then(|host| host.parse::<IpAddr>().ok())
                 .is_some();
-        let addresses = if explicit_ip_origin {
-            vec![std::net::SocketAddr::new(
-                target
-                    .host_str()
-                    .and_then(|host| host.parse().ok())
-                    .ok_or(ProxyError::UnsafeRedirect)?,
+        let host = target.host_str().ok_or(ProxyError::UnsafeRedirect)?;
+        let mut builder = crate::build_streaming_upstream_client_builder(config)
+            .map_err(|_| ProxyError::UnsafeRedirect)?;
+        if explicit_ip_origin {
+            let addresses = vec![std::net::SocketAddr::new(
+                host.parse().map_err(|_| ProxyError::UnsafeRedirect)?,
                 target
                     .port_or_known_default()
                     .ok_or(ProxyError::UnsafeRedirect)?,
-            )]
-        } else {
-            oci::public_destination_addresses(&target)
+            )];
+            builder = builder.resolve_to_addrs(host, &addresses);
+        } else if !oci::should_delegate_dns_to_outbound_proxy(config, &target) {
+            let addresses = oci::public_destination_addresses(&target)
                 .await
-                .map_err(|_| ProxyError::UnsafeRedirect)?
-        };
-        // A remote HTTP/SOCKS proxy may resolve the target itself, bypassing
-        // resolve_to_addrs and the address check above.
-        if config.outbound_proxy.enabled && !explicit_ip_origin {
-            return Err(ProxyError::UnsafeRedirect);
+                .map_err(|_| ProxyError::UnsafeRedirect)?;
+            builder = builder.resolve_to_addrs(host, &addresses);
         }
-        let host = target.host_str().ok_or(ProxyError::UnsafeRedirect)?;
-        client = crate::build_streaming_upstream_client_builder(config)
-            .map_err(|_| ProxyError::UnsafeRedirect)?
-            .resolve_to_addrs(host, &addresses)
-            .build()?;
+        client = builder.build()?;
         if !same_origin {
             for name in [
                 reqwest::header::AUTHORIZATION,
@@ -809,6 +802,21 @@ mod tests {
             )
             .await;
             assert!(matches!(result, Err(ProxyError::UnsafeRedirect)), "{path}");
+        }
+        let mut proxied = crate::config::Config::default();
+        proxied.outbound_proxy.enabled = true;
+        proxied.outbound_proxy.url = "socks5h://127.0.0.1:1080".to_string();
+        for path in ["ip", "dns"] {
+            let result = send_upstream_request(
+                &client,
+                &proxied,
+                client.get(format!("http://{address}/{path}")),
+            )
+            .await;
+            assert!(
+                matches!(result, Err(ProxyError::UnsafeRedirect)),
+                "proxied {path}"
+            );
         }
         server.abort();
     }
