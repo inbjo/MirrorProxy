@@ -69,7 +69,7 @@ async fn evaluate(state: &AppState, cooldowns: &AlertCooldowns) -> anyhow::Resul
                     ),
                     value: overview.response_bytes,
                     threshold,
-                    timestamp: chrono::Utc::now().timestamp(),
+                    timestamp: jiff::Timestamp::now().as_second(),
                 },
             )
             .await?;
@@ -95,7 +95,7 @@ async fn evaluate(state: &AppState, cooldowns: &AlertCooldowns) -> anyhow::Resul
                 message: format!("{unhealthy} upstream source groups are degraded or unavailable"),
                 value: unhealthy,
                 threshold: u64::from(config.alerts.source_failures),
-                timestamp: chrono::Utc::now().timestamp(),
+                timestamp: jiff::Timestamp::now().as_second(),
             },
         )
         .await?;

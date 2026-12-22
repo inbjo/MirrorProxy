@@ -5,7 +5,7 @@ use std::{
     path::Path,
 };
 
-use chrono_tz::Tz;
+use jiff::tz::{TimeZone, TimeZoneDatabase};
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 
@@ -1284,7 +1284,7 @@ impl Config {
         if self.quota.request_event_retention_days == 0 {
             anyhow::bail!("quota.request_event_retention_days must be greater than 0");
         }
-        if self.quota.timezone != "local" && self.quota.timezone.parse::<Tz>().is_err() {
+        if quota_timezone(&self.quota.timezone).is_none() {
             anyhow::bail!(
                 "quota.timezone must be local or a valid IANA timezone, got {}",
                 self.quota.timezone
@@ -2985,6 +2985,17 @@ fn default_quota_monthly_gb() -> u64 {
     500
 }
 
+pub(crate) fn quota_timezone(name: &str) -> Option<TimeZone> {
+    if name == "local" {
+        return Some(TimeZone::system());
+    }
+    // Keep named zones independent of the host's tzdata, including in minimal images.
+    TimeZoneDatabase::bundled()
+        .get(name)
+        .ok()
+        .filter(|zone| !zone.is_unknown() && zone.iana_name() == Some(name))
+}
+
 fn default_quota_timezone() -> String {
     "local".to_string()
 }
@@ -3589,6 +3600,12 @@ insecure_skip_verify = true
 
     #[test]
     fn validates_iana_quota_timezone() {
+        for name in ["local", "UTC", "Etc/UTC", "US/Eastern", "Asia/Shanghai"] {
+            assert!(quota_timezone(name).is_some(), "{name}");
+        }
+        for name in ["Etc/Unknown", "asia/taipei", "+08:00", ""] {
+            assert!(quota_timezone(name).is_none(), "{name}");
+        }
         let valid = Config {
             quota: QuotaConfig {
                 timezone: "Asia/Taipei".to_string(),

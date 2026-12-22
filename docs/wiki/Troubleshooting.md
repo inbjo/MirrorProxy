@@ -70,6 +70,13 @@ ordinary restarts do not clear the lock. Avoid repeated attempts.
 
 ## Monthly quota blocks downloads despite remaining traffic
 
+Check `quota.timezone` when a reset appears early or late. The default
+`local` follows the server's system timezone. For a fixed billing region,
+set an IANA name such as `Asia/Taipei`. Named zones use the server's bundled
+database even in containers without system tzdata. Updating these rules
+requires a server build with updated timezone data. Download reports still
+group usage by UTC day.
+
 Monthly traffic is keyed by the configured timezone's calendar month; it does not
 carry over and needs no scheduled reset. Admission checks billed bytes **plus
 in-flight reservations**, while the console's remaining traffic subtracts billed

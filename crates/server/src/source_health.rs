@@ -267,7 +267,7 @@ pub async fn run(state: AppState) -> anyhow::Result<SourceHealthReport> {
     let _guard = RunningGuard::acquire()
         .ok_or_else(|| anyhow::anyhow!("source health check is already running"))?;
     let config = state.config();
-    let checked_at = chrono::Utc::now().timestamp();
+    let checked_at = jiff::Timestamp::now().as_second();
     let custom_list = custom_upstreams(&config.upstreams);
 
     // Collect every unique upstream request once so targets sharing the same

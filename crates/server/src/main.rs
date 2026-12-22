@@ -48,13 +48,12 @@ use axum::{
     routing::{delete, get, post},
     Json, Router,
 };
-use chrono::{Datelike, Local, NaiveDate, Utc};
-use chrono_tz::Tz;
 use clap::{Parser, Subcommand};
 use config::{AcmeConfig, Config, OutboundProxyConfig};
 use database::{AdminUsernameChangeOutcome, Database};
 use geoip::{AccessDecision, GeoIpService, IpAccessPolicy, IpNetwork};
 use hmac::{Hmac, Mac};
+use jiff::{civil::Date, Timestamp};
 use mirrorproxy_catalog as catalog;
 use observability::Observability;
 use opentelemetry::trace::TracerProvider as _;
@@ -461,7 +460,7 @@ async fn restore_database(database_path: &str, input: &Path, force: bool) -> any
     if target == input {
         anyhow::bail!("backup and active database paths must be different");
     }
-    let suffix = Utc::now().timestamp();
+    let suffix = Timestamp::now().as_second();
     let temporary = target.with_extension(format!("restore-{suffix}.tmp"));
     fs::copy(input, &temporary).with_context(|| {
         format!(
@@ -3350,21 +3349,14 @@ fn quota_rejection(state: &AppState, config: &Config, scope: &str) -> Response {
 }
 
 fn quota_period(timezone: &str) -> (String, String) {
-    if timezone == "local" {
-        let now = Local::now();
-        return (
-            now.format("%Y-%m-%d").to_string(),
-            now.format("%Y-%m").to_string(),
-        );
-    }
-    let timezone = timezone
-        .parse::<Tz>()
+    quota_period_at(timezone, Timestamp::now())
+}
+
+fn quota_period_at(timezone: &str, now: Timestamp) -> (String, String) {
+    let zone = config::quota_timezone(timezone)
         .expect("validated runtime configuration must contain a valid timezone");
-    let now = Utc::now().with_timezone(&timezone);
-    (
-        format!("{:04}-{:02}-{:02}", now.year(), now.month(), now.day()),
-        format!("{:04}-{:02}", now.year(), now.month()),
-    )
+    let date = zone.to_datetime(now).date();
+    (date.to_string(), date.strftime("%Y-%m").to_string())
 }
 
 fn proxy_target_for_path(path: &str) -> Option<&'static str> {
@@ -5310,15 +5302,15 @@ async fn admin_geo_traffic(
     let (today, month) = quota_period(&config.quota.timezone);
     let from = query.from.unwrap_or_else(|| format!("{month}-01"));
     let to = query.to.unwrap_or(today);
-    let from_date = match NaiveDate::parse_from_str(&from, "%Y-%m-%d") {
+    let from_date = match Date::strptime("%Y-%m-%d", &from) {
         Ok(value) => value,
         Err(_) => return bad_request_response("from must use YYYY-MM-DD".into()),
     };
-    let to_date = match NaiveDate::parse_from_str(&to, "%Y-%m-%d") {
+    let to_date = match Date::strptime("%Y-%m-%d", &to) {
         Ok(value) => value,
         Err(_) => return bad_request_response("to must use YYYY-MM-DD".into()),
     };
-    let days = to_date.signed_duration_since(from_date).num_days();
+    let days = (to_date - from_date).get_days();
     if !(0..=365).contains(&days) {
         return bad_request_response("date range must be between 1 and 366 days".into());
     }

@@ -13,40 +13,37 @@ MirrorProxy 仅为最新正式版本提供安全修复。报告问题或应用�
 | Latest release | Yes |
 | Older releases | No |
 
-## Scoped dependency advisory exception / 限定的依赖告警例外
+## Dependency audits / 依赖审计
 
-CI excludes only the single reviewed advisory ID below. All other vulnerabilities
-and yanked-version warnings remain outside this exception. An unfiltered audit
-still reports the unpatched dependency; an excepted audit must not be described
-as a dependency fix or as exception-free. Review this exception when upstream
-publishes a compatible fix or when OIDC/cryptographic usage changes.
+CI runs `cargo audit` without advisory exclusions.
+CI 执行 `cargo audit`，不再忽略任何漏洞公告。
 
-CI 只排除下文经过复核的单个告警 ID，其他漏洞和撤回版本告警均不在例外范围内。
-不带例外参数的审计仍会报告该未修复依赖，不能将带例外的审计描述为依赖已修复或
-无例外零告警。上游提供兼容修复版，或 OIDC/密码学用途发生变化时，必须重新评估。
+### Time dependencies / 时间依赖
+
+As of 2026-12-22, the server uses `jiff` with bundled IANA data. Removing
+`chrono-tz` resolves [RUSTSEC-2026-0555](https://rustsec.org/advisories/RUSTSEC-2026-0555.html).
+The [RUSTSEC-2026-0543](https://rustsec.org/advisories/RUSTSEC-2026-0543.html)
+maintenance warning remains visible for `chrono` via `oauth2` and `openidconnect`.
+Track [oauth2-rs#355](https://github.com/ramosbugs/oauth2-rs/pull/355) and
+[openidconnect-rs#264](https://github.com/ramosbugs/openidconnect-rs/pull/264).
+After upgrading both, check `cargo tree --locked -i chrono` and `cargo audit`.
+
+2026-12-22 服务端改用 `jiff` 和内嵌的 IANA 时区数据，移除 `chrono-tz`，
+解决 `RUSTSEC-2026-0555`。两个认证库仍间接引入 `chrono`，审计保留
+`RUSTSEC-2026-0543` 停止维护警告。跟踪上方两个上游 PR，升级后通过
+`cargo tree --locked -i chrono` 和 `cargo audit` 复核。
 
 ### RSA private-key timing / RSA 私钥运算计时
 
-Reviewed on 2026-12-04: [RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)
-remains in the dependency graph as `openidconnect 4.1.0 -> rsa 0.9.10`.
-Although `rsa 0.10.0` was published upstream, `openidconnect 4.1.0` still
-requires `rsa ^0.9.2`. The advisory concerns RSA private-key timing leaks;
-MirrorProxy uses this dependency only to verify OIDC provider signatures with
-public keys. It does not use it to decrypt data or sign with RSA private keys.
-This affected private-key path is therefore not applicable to the current
-application.
+On 2026-12-22, MirrorProxy pinned [openidconnect-rs#259](https://github.com/ramosbugs/openidconnect-rs/pull/259)
+at `b2ed575`, upgrading `rsa` from `0.9.10` to `0.10.0` and removing the
+[RUSTSEC-2023-0071](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)
+exception. OIDC uses public keys to verify provider signatures. Return to a
+published crate when it supports the patched RSA version.
 
-The exception for this path is `RUSTSEC-2023-0071`. Reassess it before introducing
-any RSA private-key operation through this dependency or when `openidconnect`
-adopts `rsa >=0.10.0`. The upstream migration is tracked in [openidconnect-rs#259](https://github.com/ramosbugs/openidconnect-rs/pull/259).
-
-2026-12-04 复核：依赖链 `openidconnect 4.1.0 -> rsa 0.9.10` 仍包含上述告警。
-尽管上游已发布 `rsa 0.10.0`，但 `openidconnect 4.1.0` 仍要求 `rsa ^0.9.2`。
-告警涉及 RSA 私钥运算的计时泄露；MirrorProxy 仅使用该依赖对 OIDC 提供方的签名做
-公钥验证，不使用它解密或执行 RSA 私钥签名，因此当前应用不涉及受影响路径。
-
-此路径的例外为 `RUSTSEC-2023-0071`。通过此依赖引入任何 RSA 私钥运算前，或
-`openidconnect` 升级至 `rsa >=0.10.0` 后，必须重新评估。上游迁移进展见 [openidconnect-rs#259](https://github.com/ramosbugs/openidconnect-rs/pull/259)。
+2026-12-22 固定到上游已合并的 `openidconnect-rs` 提交 `b2ed575`，
+将 `rsa` 从 `0.9.10` 升至 `0.10.0`，移除 `RUSTSEC-2023-0071` 例外。
+OIDC 使用公钥验证提供方签名。待正式版支持已修复的 RSA 依赖后再切回发布版。
 
 ### Resolved OIDC curve advisories / 已解决的 OIDC 椭圆曲线告警
 
@@ -62,13 +59,13 @@ and [RUSTSEC-2026-0620](https://rustsec.org/advisories/RUSTSEC-2026-0620).
 （`curve25519-dalek 5.1.0`），同时修复了 `RUSTSEC-2026-0387` 与 `RUSTSEC-2026-0620`。
 CI 已移除 `--ignore RUSTSEC-2026-0387`。
 
-Current CI command / 当前 CI 命令：
-
-```sh
-cargo audit --ignore RUSTSEC-2023-0071
-```
-
 ## Frontend build dependency status / 前端构建依赖状态
+
+On 2026-12-22 the lockfile updated `probe-image-size` to `7.5.0` for Less
+and `parse5` to `8.1.1` for jsdom. The npm audit reported no vulnerabilities.
+
+2026-12-22 锁文件将 Less 使用的 `probe-image-size` 升至 `7.5.0`，
+将 jsdom 使用的 `parse5` 升至 `8.1.1`。npm 审计未发现漏洞。
 
 Reviewed on 2026-12-04: `npm audit --audit-level=low` reports 0 vulnerabilities
 and all temporary frontend build-tool exceptions have been removed from

@@ -14,13 +14,12 @@ axum = { version = "0.8", features = ["macros"] }
 axum-server = { version = "0.8", features = ["tls-rustls-no-provider"] }
 bytes = "1"
 base64 = "0.22"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-chrono-tz = "0.10"
 chacha20poly1305 = "0.10"
 clap = { version = "4", features = ["derive", "env"] }
 futures-util = "0.3"
 http = "1"
 hmac = "0.12"
+jiff = { version = "1", features = ["tzdb-bundle-always"] }
 hex = "0.4"
 include_dir = "0.7"
 instant-acme = "0.8.5"
@@ -32,7 +31,8 @@ opentelemetry-http = { version = "0.32", default-features = false }
 opentelemetry-otlp = { version = "0.32", default-features = false, features = ["grpc-tonic", "trace"] }
 opentelemetry_sdk = { version = "0.32", default-features = false, features = ["rt-tokio", "trace"] }
 oauth2 = "5"
-openidconnect = "4"
+# Pin upstream PR 259 until a release supports rsa 0.10 (RUSTSEC-2023-0071).
+openidconnect = { git = "https://github.com/ramosbugs/openidconnect-rs", rev = "b2ed575efc89cce89a7e6dfc8a51362d9fa98fd4" }
 # webauthn-rs-core currently uses OpenSSL even when attestation is disabled.
 # Build it from source so MUSL release artifacts do not require a target sysroot.
 openssl-sys = { version = "0.9", features = ["vendored"] }

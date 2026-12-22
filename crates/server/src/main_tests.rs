@@ -2961,7 +2961,7 @@ async fn invitation_login_is_bound_to_the_invited_email() {
             "invited@example.com",
             "Invited User",
             "invitation-token",
-            Utc::now().timestamp() + 600,
+            Timestamp::now().as_second() + 600,
         )
         .await
         .unwrap();
@@ -3526,6 +3526,76 @@ async fn bidirectional_accounting_records_twice_the_streamed_body_bytes() {
             .response_bytes,
         10
     );
+}
+
+#[test]
+fn quota_period_rolls_over_at_local_midnight() {
+    for (zone, instant, day, month) in [
+        (
+            "Asia/Taipei",
+            "2024-02-29T15:59:59Z",
+            "2024-02-29",
+            "2024-02",
+        ),
+        (
+            "Asia/Taipei",
+            "2024-02-29T16:00:00Z",
+            "2024-03-01",
+            "2024-03",
+        ),
+        ("UTC", "2024-02-29T16:00:00Z", "2024-02-29", "2024-02"),
+        (
+            "America/New_York",
+            "2025-01-01T04:59:59Z",
+            "2024-12-31",
+            "2024-12",
+        ),
+        (
+            "America/New_York",
+            "2025-07-01T04:00:00Z",
+            "2025-07-01",
+            "2025-07",
+        ),
+    ] {
+        let period = quota_period_at(zone, instant.parse().unwrap());
+        assert_eq!(
+            period,
+            (day.to_owned(), month.to_owned()),
+            "{zone} {instant}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn geo_traffic_accepts_up_to_366_inclusive_calendar_days() {
+    let (state, credentials) = admin_test_state().await;
+    let session = state
+        .database
+        .login(&credentials.username, &credentials.password)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        format!("Bearer {}", session.token).parse().unwrap(),
+    );
+    for (from, to, expected) in [
+        ("2024-01-01", "2024-12-31", StatusCode::OK),
+        ("2024-02-29", "2024-02-29", StatusCode::OK),
+        ("2024-01-01", "2025-01-01", StatusCode::BAD_REQUEST),
+        ("2024-01-02", "2024-01-01", StatusCode::BAD_REQUEST),
+        ("2023-02-29", "2023-03-01", StatusCode::BAD_REQUEST),
+    ] {
+        let query = Query::try_from_uri(
+            &format!("/admin/api/geo-traffic?from={from}&to={to}")
+                .parse()
+                .unwrap(),
+        )
+        .unwrap();
+        let response = admin_geo_traffic(headers.clone(), State(state.clone()), query).await;
+        assert_eq!(response.status(), expected, "{from} to {to}");
+    }
 }
 
 #[test]

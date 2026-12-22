@@ -1,5 +1,6 @@
 //! Download permissions, hashed scoped tokens, domain policy and bounded daily aggregates.
 use super::*;
+use jiff::{tz::TimeZone, Timestamp, ToSpan};
 use serde_json::{json, Value};
 
 impl Database {
@@ -204,7 +205,7 @@ impl Database {
         entry: &str,
         bytes: u64,
     ) -> anyhow::Result<()> {
-        sqlx::query("INSERT INTO download_usage(upstream_bytes,day,user_id,domain,entry_domain) VALUES(?,?,?,?,?) ON CONFLICT(day,user_id,domain,entry_domain) DO UPDATE SET upstream_bytes=upstream_bytes+excluded.upstream_bytes").bind(limit_to_i64(bytes)).bind(UtcDay::today()).bind(user).bind(domain).bind(entry).execute(&self.pool).await?;
+        sqlx::query("INSERT INTO download_usage(upstream_bytes,day,user_id,domain,entry_domain) VALUES(?,?,?,?,?) ON CONFLICT(day,user_id,domain,entry_domain) DO UPDATE SET upstream_bytes=upstream_bytes+excluded.upstream_bytes").bind(limit_to_i64(bytes)).bind(utc_today().to_string()).bind(user).bind(domain).bind(entry).execute(&self.pool).await?;
         Ok(())
     }
 
@@ -214,7 +215,7 @@ impl Database {
         domain: &str,
         entry: &str,
     ) -> anyhow::Result<()> {
-        sqlx::query("UPDATE download_usage SET errors=errors+1 WHERE day=? AND user_id=? AND domain=? AND entry_domain=?").bind(UtcDay::today()).bind(user).bind(domain).bind(entry).execute(&self.pool).await?;
+        sqlx::query("UPDATE download_usage SET errors=errors+1 WHERE day=? AND user_id=? AND domain=? AND entry_domain=?").bind(utc_today().to_string()).bind(user).bind(domain).bind(entry).execute(&self.pool).await?;
         Ok(())
     }
 
@@ -227,10 +228,9 @@ impl Database {
         denied: bool,
         config: &Config,
     ) -> anyhow::Result<()> {
-        let day = UtcDay::today();
-        let cutoff = (chrono::Utc::now() - chrono::Duration::days(90))
-            .format("%Y-%m-%d")
-            .to_string();
+        let today = utc_today();
+        let day = today.to_string();
+        let cutoff = today.checked_sub(90.days())?.to_string();
         sqlx::query("DELETE FROM download_usage WHERE day<?")
             .bind(cutoff)
             .execute(&self.pool)
@@ -267,7 +267,7 @@ impl Database {
         config: &Config,
     ) -> anyhow::Result<bool> {
         let (day, month) = crate::quota_period(&config.quota.timezone);
-        let daily_day = UtcDay::today();
+        let daily_day = utc_today().to_string();
         let billed = limit_to_i64(
             bytes
                 * if config.quota.bidirectional_accounting {
@@ -348,15 +348,12 @@ impl Database {
         user: Option<i64>,
         domain: Option<&str>,
     ) -> anyhow::Result<Value> {
-        let cutoff = (chrono::Utc::now() - chrono::Duration::days(i64::from(days) - 1))
-            .format("%Y-%m-%d")
+        let cutoff = utc_today()
+            .checked_sub((i64::from(days) - 1).days())?
             .to_string();
-        let rows=sqlx::query("SELECT day,user_id,domain,entry_domain,SUM(requests) AS requests,SUM(errors) AS errors,SUM(denied) AS denied,SUM(bytes) AS bytes,SUM(upstream_bytes) AS upstream_bytes FROM download_usage WHERE day>=? AND (? IS NULL OR user_id=?) AND (? IS NULL OR domain=? OR entry_domain=?) GROUP BY day,user_id,domain,entry_domain ORDER BY day DESC,bytes DESC LIMIT 2000").bind(cutoff).bind(user).bind(user).bind(domain).bind(domain).bind(domain).fetch_all(&self.pool).await?;
+        let rows=sqlx::query("SELECT day,user_id,domain,entry_domain,SUM(requests) AS requests,SUM(errors) AS errors,SUM(denied) AS denied,SUM(bytes) AS bytes,SUM(upstream_bytes) AS upstream_bytes FROM download_usage WHERE day>=? AND (? IS NULL OR user_id=?) AND (? IS NULL OR domain=? OR entry_domain=?) GROUP BY day,user_id,domain,entry_domain ORDER BY day DESC,bytes DESC LIMIT 2000").bind(&cutoff).bind(user).bind(user).bind(domain).bind(domain).bind(domain).fetch_all(&self.pool).await?;
         let truncated = rows.len() == 2000;
         let details=json!(rows.into_iter().map(|r| json!({"day":r.get::<String,_>("day"),"user_id":r.get::<i64,_>("user_id"),"domain":r.get::<String,_>("domain"),"entry_domain":r.get::<String,_>("entry_domain"),"requests":r.get::<i64,_>("requests"),"errors":r.get::<i64,_>("errors"),"denied":r.get::<i64,_>("denied"),"bytes":r.get::<i64,_>("bytes"),"upstream_bytes":r.get::<i64,_>("upstream_bytes")})).collect::<Vec<_>>());
-        let cutoff = (chrono::Utc::now() - chrono::Duration::days(i64::from(days) - 1))
-            .format("%Y-%m-%d")
-            .to_string();
         let mut aggregates = serde_json::Map::new();
         for (key, selection, group, limit) in [
             ("domains", "domain", "GROUP BY domain", 200),
@@ -388,11 +385,9 @@ impl Database {
         Ok(Value::Object(aggregates))
     }
 }
-struct UtcDay;
-impl UtcDay {
-    fn today() -> String {
-        chrono::Utc::now().format("%Y-%m-%d").to_string()
-    }
+
+fn utc_today() -> jiff::civil::Date {
+    TimeZone::UTC.to_datetime(Timestamp::now()).date()
 }
 
 #[cfg(test)]

@@ -94,7 +94,7 @@ impl UpstreamSelector {
             });
             state.samples.push_front(RequestSample {
                 candidates: candidates.clone(),
-                observed_at: chrono::Utc::now().timestamp(),
+                observed_at: jiff::Timestamp::now().as_second(),
             });
             state.samples.truncate(32);
         }

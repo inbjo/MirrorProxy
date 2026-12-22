@@ -3,8 +3,8 @@ use std::collections::BTreeMap;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD as BASE64_STANDARD, Engine};
-use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
+use jiff::Timestamp;
 use quick_xml::{events::Event, Reader};
 use reqwest::{Client, Method, RequestBuilder};
 use serde::{Deserialize, Serialize};
@@ -266,7 +266,7 @@ impl AliyunProvider {
             ("SignatureVersion".to_string(), "1.0".to_string()),
             (
                 "Timestamp".to_string(),
-                Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ").to_string(),
             ),
             ("Version".to_string(), "2015-01-09".to_string()),
         ]);
@@ -361,7 +361,7 @@ impl DnsProvider for TencentProvider {
 impl TencentProvider {
     async fn request(&self, action: &str, payload: serde_json::Value) -> Result<serde_json::Value> {
         let payload = serde_json::to_string(&payload)?;
-        let timestamp = Utc::now().timestamp();
+        let timestamp = Timestamp::now().as_second();
         let authorization = tencent_authorization(
             &self.config.tencent_secret_id,
             &self.config.tencent_secret_key,
@@ -405,9 +405,9 @@ fn tencent_authorization(
     payload: &str,
     timestamp: i64,
 ) -> Result<String> {
-    let date = DateTime::from_timestamp(timestamp, 0)
-        .ok_or_else(|| anyhow::anyhow!("invalid Tencent request timestamp"))?
-        .format("%Y-%m-%d")
+    let date = Timestamp::from_second(timestamp)
+        .context("invalid Tencent request timestamp")?
+        .strftime("%Y-%m-%d")
         .to_string();
     let canonical_headers =
         "content-type:application/json; charset=utf-8\nhost:dnspod.tencentcloudapi.com\n";
@@ -564,9 +564,9 @@ impl Route53Provider {
         body: &str,
         content_type: &str,
     ) -> Result<reqwest::Response> {
-        let now = Utc::now();
-        let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
-        let short_date = now.format("%Y%m%d").to_string();
+        let now = Timestamp::now();
+        let amz_date = now.strftime("%Y%m%dT%H%M%SZ").to_string();
+        let short_date = now.strftime("%Y%m%d").to_string();
         let mut headers = BTreeMap::from([
             ("content-type", content_type.to_string()),
             ("host", "route53.amazonaws.com".to_string()),

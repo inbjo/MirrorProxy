@@ -1451,6 +1451,42 @@ mod tests {
     }
 
     #[test]
+    fn oidc_rsa_public_key_verifies_rs256_and_rejects_modified_data() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+        use openidconnect::{
+            core::{CoreJsonWebKey, CoreJwsSigningAlgorithm},
+            JsonWebKey,
+        };
+
+        // Fixed public JWK and signature from a disposable 2048-bit test key.
+        let modulus = concat!(
+            "n5wJb6gjldGm0uQrO1suh8QNEPx4ykjIprFp-FUdH5tdCyRCTZkOImBASxyGm82mZFiZkCaR-b26",
+            "2sHsYsubiJS35-LUB8Z64tbLM8huvqeuBR18ppsIngBbypD9iUDPsG2W-pznIqUx9Qj8I2rQelel",
+            "Mk-ZJyn6TsYrQnK1mdaNDrBLVK_LyFdPFdCHPEq407ygJyx6ioWFLvxc0DTwu24cJLrfHUsMQApw",
+            "zp194ybbj5fLI21MqOjpkJzwlXMoXAE0eKNfV7Zepo-kukqz8LpzDrHylt4muhLa8gRI3paEbTfb",
+            "ts3yNIy6fUHONSriGg45gNQjUEZ18OcajGoJTw",
+        );
+        let signature = concat!(
+            "Yg4eFOMx1jfi0aIxWKTmQKuXc10VL6S6KuqTw3q3rTB3O9e5mPonvlnjWjPe-ybnZNTBPvaHksPz",
+            "9UhE7akKHrGW6lyEK7Jz5SudoPr74YjIs9wXpWjJcvvB7coOIdA8lsU8phIiZIy-1qK6W_4J1VRw",
+            "STTvkogy6YQgJEhGDK5nmrYUrTN4BgJUWyb-YrganQWzhkFztrQs3-ExhJ1ZnqS7Fw1EUkH-tGa1",
+            "k_shPIp_D-W7wvNbW-eVpJ7QTXuI1NHXxvHTq0CWIedYUx-lYBaK7acwCn0LemVIF2MIOHW2-wrw",
+            "P7S0nTT9Wcce0wcMVreJIHeltDHOQrMy9_exIg",
+        );
+        let key: CoreJsonWebKey = serde_json::from_value(serde_json::json!({
+            "kty": "RSA", "use": "sig", "alg": "RS256", "n": modulus, "e": "AQAB",
+        }))
+        .unwrap();
+        let signature = URL_SAFE_NO_PAD.decode(signature).unwrap();
+        let alg = CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256;
+        key.verify_signature(&alg, b"mirrorproxy-oidc-test", &signature)
+            .unwrap();
+        assert!(key
+            .verify_signature(&alg, b"mirrorproxy-oidc-edited", &signature)
+            .is_err());
+    }
+
+    #[test]
     fn oidc_ec_public_keys_verify_signatures_and_reject_invalid_tokens() {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
         use openidconnect::core::{

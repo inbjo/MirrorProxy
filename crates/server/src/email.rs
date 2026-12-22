@@ -741,9 +741,9 @@ fn invitation_email(
     link: &str,
     expires_at: i64,
 ) -> (&'static str, String, String) {
-    let expiry = chrono::DateTime::from_timestamp(expires_at, 0)
-        .map(|value| value.format("%Y-%m-%d %H:%M UTC").to_string())
-        .unwrap_or_else(|| "the stated expiration time".to_string());
+    let expiry = jiff::Timestamp::from_second(expires_at)
+        .map(|value| value.strftime("%Y-%m-%d %H:%M UTC").to_string())
+        .unwrap_or_else(|_| "the stated expiration time".to_string());
     let escaped_link = html_escape(link);
     match locale {
         EmailLocale::En => (
@@ -824,7 +824,7 @@ mod tests {
             "https://mirror.example/login?email=person%40example.com&token=abc",
             1_784_851_200,
         );
-        assert!(plain.contains("expires at"));
+        assert!(plain.contains("expires at 2026-07-24 00:00 UTC"));
         assert!(plain.contains("token=abc"));
         assert!(html.contains(
             "<a href=\"https://mirror.example/login?email=person%40example.com&amp;token=abc\""

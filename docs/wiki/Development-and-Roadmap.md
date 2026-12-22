@@ -73,7 +73,7 @@ bash scripts/smoke-clients.sh
 
 The smoke uses isolated temporary client directories, needs ecosystem tools and public network access, and does not edit your real configuration.
 Passing one ecosystem does not verify every OS repository or container runtime.
-Audit with `cargo audit --ignore RUSTSEC-2023-0071` (only the [reviewed OIDC public-key verification exception](https://github.com/inbjo/MirrorProxy/blob/main/SECURITY.md#scoped-dependency-advisory-exception--限定的依赖告警例外)) and `npm audit` from `web`. An unfiltered Rust audit still reports this unpatched dependency; do not describe it as fixed. Reassess the exception before introducing private-key operations or changing the OIDC dependency chain.
+Run `cargo audit` at the repository root and `npm audit` in `web`. CI applies no Rust advisory exclusions.
 
 ## Advanced: repository layout and delivery
 
