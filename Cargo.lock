@@ -2121,11 +2121,11 @@ dependencies = [
 
 [[package]]
 name = "mirrorproxy-catalog"
-version = "1.8.4"
+version = "1.8.5"
 
 [[package]]
 name = "mirrorproxy-cli"
-version = "1.8.4"
+version = "1.8.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -2142,7 +2142,7 @@ dependencies = [
 
 [[package]]
 name = "mirrorproxy-server"
-version = "1.8.4"
+version = "1.8.5"
 dependencies = [
  "anyhow",
  "argon2",

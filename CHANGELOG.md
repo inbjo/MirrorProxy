@@ -5,6 +5,13 @@ follow semantic versioning.
 
 ## [Unreleased]
 
+## [1.8.5] - 2026-12-22
+
+- Deduplicate identical source health probes within a run and let administrators configure automatic checks, their interval and the probe User-Agent.
+- Delegate DNS for OCI token requests and eligible redirects to HTTP, HTTPS and SOCKS5h outbound proxies, including allowlisted Hugging Face CDN redirects.
+- Update Rust and web dependencies, upgrade RSA to 0.10.0 and remove the OIDC RustSec exception.
+- Use Jiff with bundled IANA data for named quota timezones while preserving UTC download statistics and existing billing keys.
+
 ## [1.8.4] - 2026-12-06
 
 - Support Go module `@latest` lookups and enforce checksum database route validation.
