@@ -109,6 +109,19 @@ test('Hono rejects cross-origin text/ping and validates parameterized JSON bodie
   }
 })
 
+test('Webpack error rendering can match parsed HTML with the patched DOM utilities', () => {
+  const fromRenderKid = fromPackage('renderkid')
+  const { parseDocument } = fromRenderKid('htmlparser2')
+  const { selectAll } = fromRenderKid('css-select')
+  const doc = parseDocument('<main><p class="message">fixture</p><p>other</p></main>')
+  const matches = selectAll('main > p.message', doc)
+  assert.equal(matches.length, 1)
+  assert.equal(matches[0].children[0].data, 'fixture')
+
+  const PrettyError = fromPackage('html-webpack-plugin')('pretty-error')
+  assert.match(new PrettyError().render(new Error('fixture failure')), /fixture failure/)
+})
+
 test('SVGR uses the patched SVG optimizer and preserves React component generation', () => {
   const fromSvgr = fromPackage('@svgr/plugin-svgo')
   assert.equal(fromSvgr('svgo/package.json').version, '3.3.5')
