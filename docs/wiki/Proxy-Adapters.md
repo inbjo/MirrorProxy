@@ -20,6 +20,12 @@ taking precedence. Cookies are not forwarded. Hugging Face always blocks client
 credentials and server upstream credentials, regardless of the global setting;
 it supports public HTTP downloads only, with native Xet disabled.
 
+## Composer
+
+Set the repository with `composer config repo.packagist composer https://mirror.example/composer/`. Composer 2 follows the repository's `metadata-url` to `/composer/p2/`. Enable both **Composer** and **GitHub** to proxy supported GitHub archives and source URLs. With GitHub disabled those URLs stay direct. Notification, search and security advisory endpoints can still use Packagist directly.
+
+Existing lock files retain their URLs. Run `composer clear-cache` and then `composer update --lock --no-install` in the project to refresh metadata without changing locked versions. Review the lock file diff and use `composer install -vvv --prefer-dist` to verify the archive requests. Preserve the old lock file for rollback.
+
 ## DNS over HTTPS (DoH)
 
 The optional `/dns-query` endpoint supports RFC 8484 wire-format GET (`dns=`

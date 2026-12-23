@@ -50,8 +50,15 @@ async fn proxy_composer_path(
     }
 
     let clean_path = sanitize_path(path)?;
-    let upstream_path = format!("/{clean_path}");
-    let url = proxy::build_url(&config.upstreams.packagist, &upstream_path, query)?;
+    let mut repository = Url::parse(proxy::select_upstream(&config.upstreams.packagist)?)
+        .map_err(|_| ProxyError::InvalidUrl)?;
+    let prefix = repository.path().trim_end_matches('/');
+    repository.set_path(&format!("{prefix}/"));
+    repository.set_query(None);
+    repository.set_fragment(None);
+    let mut url = repository.clone();
+    url.set_path(&format!("{}{clean_path}", repository.path()));
+    url.set_query(query);
     let method = request
         .as_ref()
         .map(|req| req.method().clone())
@@ -85,6 +92,8 @@ async fn proxy_composer_path(
                 status,
                 super::read_metadata(response, super::PACKAGE_METADATA_LIMIT).await?,
                 &public_base_url,
+                &repository,
+                config.is_enabled("github"),
             );
         }
 
@@ -119,9 +128,11 @@ fn rewrite_json_response(
     status: reqwest::StatusCode,
     bytes: Bytes,
     public_base_url: &str,
+    repository: &Url,
+    github_enabled: bool,
 ) -> Result<Response, ProxyError> {
     let mut value: Value = serde_json::from_slice(&bytes).map_err(|_| ProxyError::InvalidUrl)?;
-    rewrite_urls(&mut value, public_base_url);
+    rewrite_urls(&mut value, public_base_url, repository, github_enabled);
     let body = serde_json::to_vec(&value).map_err(|_| ProxyError::InvalidUrl)?;
 
     Response::builder()
@@ -136,45 +147,64 @@ fn rewrite_json_response(
         .map_err(|_| ProxyError::InvalidHeader)
 }
 
-fn rewrite_urls(value: &mut Value, public_base_url: &str) {
-    match value {
-        Value::Object(map) => {
-            for (key, value) in map {
-                if key == "url" {
-                    if let Value::String(url) = value {
-                        if is_packagist_download_url(url) {
-                            *url = proxy::proxied_absolute_url(public_base_url, url);
-                        }
-                    }
-                } else {
-                    rewrite_urls(value, public_base_url);
+fn rewrite_urls(value: &mut Value, public_base_url: &str, repository: &Url, github_enabled: bool) {
+    let base = public_base_url.trim_end_matches('/');
+    // Composer follows metadata-url before ever seeing a package's dist URL.
+    for key in ["metadata-url", "providers-url", "providers-lazy-url"] {
+        if let Some(Value::String(template)) = value.get_mut(key) {
+            if let Some(rewritten) = repository_url(template, base, repository) {
+                *template = rewritten;
+            }
+        }
+    }
+    if let Some(Value::String(summary)) = value.pointer_mut("/filter/summary-url") {
+        if let Some(rewritten) = repository_url(summary, base, repository) {
+            *summary = rewritten;
+        }
+    }
+
+    // Packagist v2 uses arrays, while inline package versions can be keyed by version.
+    let Some(packages) = value.get_mut("packages").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for versions in packages.values_mut() {
+        let rewrite = |package: &mut Value| {
+            for field in ["dist", "source"] {
+                let Some(Value::String(url)) =
+                    package.get_mut(field).and_then(|v| v.get_mut("url"))
+                else {
+                    continue;
+                };
+                if github_enabled
+                    && !base.is_empty()
+                    && super::github::is_github_proxy_path(&format!("/{url}"))
+                {
+                    *url = proxy::proxied_absolute_url(base, url);
+                } else if let Some(rewritten) = repository_url(url, base, repository) {
+                    *url = rewritten;
                 }
             }
+        };
+        match versions {
+            Value::Array(entries) => entries.iter_mut().for_each(rewrite),
+            Value::Object(entries) => entries.values_mut().for_each(rewrite),
+            _ => {}
         }
-        Value::Array(items) => {
-            for item in items {
-                rewrite_urls(item, public_base_url);
-            }
-        }
-        _ => {}
     }
 }
 
-fn is_packagist_download_url(url: &str) -> bool {
-    Url::parse(url)
-        .ok()
-        .and_then(|url| url.host_str().map(|host| host.to_string()))
-        .map(|host| {
-            matches!(
-                host.as_str(),
-                "api.github.com"
-                    | "github.com"
-                    | "codeload.github.com"
-                    | "objects.githubusercontent.com"
-                    | "repo.packagist.org"
-            )
-        })
-        .unwrap_or(false)
+fn repository_url(raw: &str, base: &str, repository: &Url) -> Option<String> {
+    let url = repository.join(raw).ok()?;
+    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    let suffix = &url[url::Position::BeforePath..];
+    let relative = if url.origin() == repository.origin() {
+        suffix.strip_prefix(repository.path())?
+    } else {
+        url.as_str().strip_prefix("https://repo.packagist.org/")?
+    };
+    Some(format!("{base}/composer/{relative}"))
 }
 
 fn to_reqwest_headers(headers: &axum::http::HeaderMap) -> reqwest::header::HeaderMap {
@@ -244,10 +274,92 @@ mod tests {
             }
         });
 
-        rewrite_urls(&mut value, "https://mirror.example");
+        rewrite_urls(
+            &mut value,
+            "https://mirror.example",
+            &Url::parse("https://repo.packagist.org/").unwrap(),
+            true,
+        );
         assert_eq!(
             value["packages"]["demo/pkg"][0]["dist"]["url"],
             "https://mirror.example/https://github.com/demo/pkg/archive/1.0.0.zip"
         );
+    }
+
+    #[test]
+    fn routes_repository_templates_without_changing_other_services() {
+        let mut data = json!({
+            "metadata-url":"https://repo.packagist.org/p2/%package%.json",
+            "providers-url":"/p/%package%$%hash%.json",
+            "providers-lazy-url":"p/%package%.json?x=1",
+            "filter":{"summary-url":"https://repo.packagist.org/lists/all/summary.json"},
+            "security-advisories":{"api-url":"https://packagist.org/api/security-advisories/"},
+            "notify-batch":"https://packagist.org/downloads/",
+            "mirrors":[{"dist-url":"https://other.example/%package%.zip"}]
+        });
+        let original = data.clone();
+        let repo = Url::parse("https://repo.packagist.org/").unwrap();
+        rewrite_urls(&mut data, "https://mirror.example/sub/", &repo, true);
+        assert_eq!(
+            data["metadata-url"],
+            "https://mirror.example/sub/composer/p2/%package%.json"
+        );
+        assert_eq!(
+            data["providers-url"],
+            "https://mirror.example/sub/composer/p/%package%$%hash%.json"
+        );
+        assert_eq!(
+            data["providers-lazy-url"],
+            "https://mirror.example/sub/composer/p/%package%.json?x=1"
+        );
+        assert_eq!(
+            data["filter"]["summary-url"],
+            "https://mirror.example/sub/composer/lists/all/summary.json"
+        );
+        for field in ["security-advisories", "notify-batch", "mirrors"] {
+            assert_eq!(data[field], original[field]);
+        }
+    }
+
+    #[test]
+    fn respects_repository_prefix_and_disabled_github() {
+        let repo = Url::parse("https://repo.example/composer/").unwrap();
+        let mut data = json!({
+            "metadata-url":"/composer/p2/%package%.json",
+            "packages":{"vendor/name":{"1.0":{
+                "dist":{"url":"https://repo.example/composer/dist/file.zip"},
+                "source":{"url":"https://github.com/vendor/name.git"},
+                "support":{"url":"https://github.com/vendor/name/issues"}
+            }}}
+        });
+        rewrite_urls(&mut data, "https://mirror.example", &repo, false);
+        assert_eq!(
+            data["metadata-url"],
+            "https://mirror.example/composer/p2/%package%.json"
+        );
+        let pkg = &data["packages"]["vendor/name"]["1.0"];
+        assert_eq!(
+            pkg["dist"]["url"],
+            "https://mirror.example/composer/dist/file.zip"
+        );
+        assert_eq!(pkg["source"]["url"], "https://github.com/vendor/name.git");
+        rewrite_urls(&mut data, "https://mirror.example", &repo, true);
+        let pkg = &data["packages"]["vendor/name"]["1.0"];
+        assert_eq!(
+            pkg["source"]["url"],
+            "https://mirror.example/https://github.com/vendor/name.git"
+        );
+        assert_eq!(
+            pkg["support"]["url"],
+            "https://github.com/vendor/name/issues"
+        );
+        for raw in [
+            "https://repo.example/other",
+            "https://repo.packagist.org.invalid/p2/",
+            "//other.example/p2/",
+            "https://user@repo.example/composer/p2/",
+        ] {
+            assert_eq!(repository_url(raw, "https://mirror.example", &repo), None);
+        }
     }
 }

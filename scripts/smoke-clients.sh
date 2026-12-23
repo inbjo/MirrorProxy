@@ -177,6 +177,36 @@ fi
 pid=$!
 wait_for_server
 
+smoke_composer() (
+  mkdir "${work}/composer"
+  cd "${work}/composer"
+  export COMPOSER_HOME="${work}/composer-home" COMPOSER_CACHE_DIR="${work}/composer-cache"
+  composer init --no-interaction --name mirrorproxy/client-smoke >/dev/null
+  composer config secure-http false
+  composer config repositories.packagist composer "${base}/composer/"
+  composer require 'monolog/monolog:^3' --no-interaction --no-progress --no-plugins --no-scripts -vvv >composer.log 2>&1
+  grep -Fq "Downloading ${base}/composer/p2/monolog/monolog.json" composer.log
+  python3 - "$base" <<'PYTHON'
+import json
+from pathlib import Path
+import sys
+
+packages = json.loads(Path("composer.lock").read_text())["packages"]
+url = next(p["dist"]["url"] for p in packages if p["name"] == "monolog/monolog")
+if not url.startswith(sys.argv[1] + "/https://api.github.com/"):
+    raise SystemExit("Composer lock bypasses the GitHub proxy")
+if "Downloading " + url not in Path("composer.log").read_text():
+    raise SystemExit("Composer did not download the locked archive through MirrorProxy")
+PYTHON
+  test -s vendor/monolog/monolog/src/Monolog/Logger.php
+)
+
+if [[ "${MIRRORPROXY_SMOKE_COMPOSER_ONLY:-0}" == "1" ]]; then
+  smoke_composer
+  echo "Composer metadata, lock URL and archive download passed"
+  exit 0
+fi
+
 if [[ "${MIRRORPROXY_SMOKE_OCI_ONLY:-0}" == "1" ]]; then
   command -v jq >/dev/null
   smoke_public_oci_image gitlab \
@@ -253,14 +283,7 @@ EOF
 CABAL_CONFIG="${work}/hackage/config" cabal update mirrorproxy >/dev/null
 CABAL_CONFIG="${work}/hackage/config" cabal get --destdir="${work}/hackage/source" base-orphans >/dev/null
 luarocks --server "${base}/luarocks/" --tree "${work}/luarocks" install luafilesystem 1.8.0-1 >/dev/null
-mkdir "${work}/composer"
-(
-  cd "${work}/composer"
-  COMPOSER_HOME="${work}/composer-home" composer init --no-interaction --name mirrorproxy/client-smoke >/dev/null
-  COMPOSER_HOME="${work}/composer-home" composer config secure-http false
-  COMPOSER_HOME="${work}/composer-home" composer config repositories.packagist composer "${base}/composer/"
-  COMPOSER_HOME="${work}/composer-home" composer require monolog/monolog:^3 --no-interaction --no-progress >/dev/null
-)
+smoke_composer
 
 if [[ "${MIRRORPROXY_SMOKE_DOCKER:-0}" == "1" ]]; then
   docker pull "127.0.0.1:${port}/library/busybox:1.36.1" >/dev/null

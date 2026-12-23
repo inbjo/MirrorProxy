@@ -2,6 +2,12 @@
 
 需要重写的软件包元数据每个响应上限为 32 MiB，PyPI 根索引上限为 128 MiB。超限返回 HTTP 502。Pub 存储下载仅允许 `pub-packages/packages/` 下的包归档，并作为附件返回。代理响应使用浏览器沙箱策略。
 
+## Composer
+
+通过 `composer config repo.packagist composer https://mirror.example/composer/` 配置仓库。Composer 2 会根据入口的 `metadata-url` 从 `/composer/p2/` 获取包元数据。要代理支持的 GitHub 压缩包和源码地址，请同时启用 **Composer** 和 **GitHub**。关闭 GitHub 后，这些地址保持直连。通知、搜索和安全公告等接口仍可能直连 Packagist。
+
+已有锁文件保留旧地址。在项目内执行 `composer clear-cache`，再执行 `composer update --lock --no-install`，可以在保留锁定版本的同时刷新元数据。检查锁文件差异，再用 `composer install -vvv --prefer-dist` 核对压缩包请求。保留原锁文件以便回滚。
+
 ## DNS over HTTPS（DoH）
 
 可选 `/dns-query` 端点支持 RFC 8484 二进制 GET（`dns=` 使用无填充 base64url）
