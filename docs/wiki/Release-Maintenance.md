@@ -82,6 +82,14 @@ hashes are checked every run. Real-client smoke homes/caches remain isolated so
 cached package payloads cannot conceal proxy regressions. A cold run still
 needs to populate these caches; no build-time guarantee is implied.
 
+## Incremental Nightly builds
+
+Each target uploads its own Actions artifact. On main, successful targets publish to Nightly in turn as they finish. A missing runner or a failed build remains visible in Actions and does not block other targets. The download table and SHA256SUMS include only packages verified for the displayed commit. Older files may remain in the raw asset list. Use the table and verify the checksum before installing.
+
+Rerun the failed target while its commit is still the main tip, or build the current main again. Older runs skip publication. Pull requests and validation-only runs never publish. Stable tags still require the complete matrix for distribution metadata and signing.
+
+To reduce macOS runner contention, CI client tests run on `macos-15-intel`, and the Release workflow builds both `x86_64-apple-darwin` and `aarch64-apple-darwin` client archives on a single `macos-15-intel` runner using cross-compilation and `lipo -archs` verification.
+
 ## Release download tables
 
 The Release workflow runs `scripts/generate-release-body.py` against the built

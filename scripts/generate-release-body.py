@@ -67,5 +67,5 @@ if __name__ == '__main__':
     if args.tag != 'nightly' and notes_path.is_file():
         notes = notes_path.read_text()
     else:
-        notes = f"Automated rolling build from `main` at `{os.environ.get('GITHUB_SHA', 'unknown')}`. Assets are replaced after every push to `main` and by the daily scheduled build." if args.tag == 'nightly' else ''
+        notes = f"Automated rolling build from `main` at `{os.environ.get('GITHUB_SHA', 'unknown')}`. Targets appear here as they finish. Use the table above and SHA256SUMS for this commit. Older files may remain in the raw assets list." if args.tag == 'nightly' else ''
     args.output.write_text(release_body(args.artifacts, args.repository, args.tag, notes))

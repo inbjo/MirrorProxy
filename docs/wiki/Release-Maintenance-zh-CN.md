@@ -64,6 +64,14 @@ Playwright 浏览器、npm 下载和固定校验和的 Windows Perl 归档也有
 浏览器所需系统依赖并核对 Perl 哈希。真实客户端 smoke 的用户目录/缓存继续隔离，
 避免缓存包内容掩盖代理回归。首次冷构建仍需填充缓存，不能承诺固定构建耗时。
 
+## Nightly 分平台发布
+
+每个目标单独上传 Actions 构建产物。main 上成功的目标按完成顺序依次更新 Nightly。某个平台没有执行器或构建失败时，Actions 仍显示该平台的错误，其他目标可以正常发布。下载表和 SHA256SUMS 只列出页面所示提交中已校验的包。原始附件列表可能仍有历史文件，请通过下载表选择并核验摘要。
+
+如果该提交仍是 main 最新提交，可重新运行失败的目标。否则请重新构建最新 main，旧提交会跳过发布。拉取请求和仅验证模式不会发布。正式版本仍需完整矩阵成功后才会生成分发清单并签名。
+
+为缓解 macOS 执行器紧缺，CI 客户端测试使用 `macos-15-intel`，Release 仅使用单台 `macos-15-intel` 交叉编译同时产出 `x86_64-apple-darwin` 和 `aarch64-apple-darwin` 客户端包，并通过 `lipo -archs` 校验架构。
+
 ## Release 下载表格
 
 Release workflow 使用 `scripts/generate-release-body.py` 根据构建产物生成下载表。

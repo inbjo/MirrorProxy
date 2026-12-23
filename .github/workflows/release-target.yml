@@ -1,0 +1,314 @@
+name: Release target
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        required: true
+        type: string
+      os:
+        required: true
+        type: string
+      target:
+        required: true
+        type: string
+      artifact:
+        required: false
+        type: string
+        default: ''
+      archive:
+        required: true
+        type: string
+      package_arch:
+        required: true
+        type: string
+      nightly:
+        required: true
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  client:
+    if: inputs.component == 'client'
+    runs-on: ${{ inputs.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ inputs.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3, Node 24
+        with:
+          prefix-key: mirrorproxy-rust-v1
+          shared-key: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.artifact || inputs.target }}-release-client
+          env-vars: CARGO CC CFLAGS CXX CMAKE RUST OPENSSL PKG_CONFIG AR
+      - name: Install musl linker
+        if: inputs.target == 'x86_64-unknown-linux-musl'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes musl-tools
+      - name: Install ARM64 linker
+        if: inputs.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes gcc-aarch64-linux-gnu
+      - name: Build client
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          IFS=',' read -ra targets <<< "${{ inputs.target }}"
+          for target in "${targets[@]}"; do
+            cargo build --locked --release -p mirrorproxy-cli --target "$target"
+          done
+      - name: Build Windows client
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --locked --release -p mirrorproxy-cli --target ${{ inputs.target }}
+          if ($LASTEXITCODE -ne 0) { throw 'Windows client build failed' }
+      - name: Verify macOS clients
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          "target/x86_64-apple-darwin/release/mirrorproxy" --version
+          "target/x86_64-apple-darwin/release/mirrorproxy" list >/dev/null
+          test "$(lipo -archs target/x86_64-apple-darwin/release/mirrorproxy)" = "x86_64"
+          test "$(lipo -archs target/aarch64-apple-darwin/release/mirrorproxy)" = "arm64"
+      - uses: actions/setup-python@v6
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.13'
+      - name: Verify Windows client
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & "target/${{ inputs.target }}/release/mirrorproxy.exe" --version
+          if ($LASTEXITCODE -ne 0) { throw 'Client version check failed' }
+          & "target/${{ inputs.target }}/release/mirrorproxy.exe" list
+          if ($LASTEXITCODE -ne 0) { throw 'Client source catalog check failed' }
+          ./scripts/test-install-windows-powershell.ps1
+      - name: Package client
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          IFS=',' read -ra targets <<< "${{ inputs.target }}"
+          IFS=',' read -ra archives <<< "${{ inputs.archive }}"
+          if [[ "${#targets[@]}" -ne "${#archives[@]}" ]]; then
+            echo "Target/archive count mismatch: ${#targets[@]} vs ${#archives[@]}" >&2
+            exit 1
+          fi
+          for i in "${!targets[@]}"; do
+            target="${targets[$i]}"
+            archive="${archives[$i]}"
+            staging="mirrorproxy-client-${target}"
+            rm -rf "$staging"
+            mkdir "$staging"
+            cp "target/${target}/release/mirrorproxy" "$staging/mirrorproxy"
+            chmod +x "$staging/mirrorproxy"
+            tar -czf "$archive" -C "$staging" mirrorproxy
+            shasum -a 256 "$archive" > "${archive}.sha256"
+          done
+      - name: Package Windows client
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $archive = "${{ inputs.archive }}"
+          Compress-Archive -Path "target/${{ inputs.target }}/release/mirrorproxy.exe" -DestinationPath $archive
+          Expand-Archive -Path $archive -DestinationPath verified-client
+          $architecture = if ('${{ inputs.target }}' -eq 'aarch64-pc-windows-msvc') { 'arm64' } else { 'x64' }
+          python scripts/check-windows-runtime.py --architecture $architecture verified-client/mirrorproxy.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged client runtime dependency check failed' }
+          & ./verified-client/mirrorproxy.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged client version check failed' }
+          & ./verified-client/mirrorproxy.exe list
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged client catalog check failed' }
+          $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText("$archive.sha256", "$hash  $archive`n", [Text.Encoding]::ASCII)
+          $executable = "mirrorproxy-client-${{ inputs.target }}.exe"
+          Copy-Item "target/${{ inputs.target }}/release/mirrorproxy.exe" $executable
+          $hash = (Get-FileHash -Algorithm SHA256 $executable).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText("$executable.sha256", "$hash  $executable`n", [Text.Encoding]::ASCII)
+      - name: Package Debian client
+        if: inputs.package_arch != ''
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/client/Cargo.toml | head -n1)"
+          ./scripts/package-client-deb.sh \
+            "target/${{ inputs.target }}/release/mirrorproxy" \
+            "$version" "${{ inputs.package_arch }}" .
+          for deb in mirrorproxy_*.deb; do
+            sha256sum "$deb" >"$deb.sha256"
+          done
+      - name: Package RPM client
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes rpm
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/client/Cargo.toml | head -n1)"
+          bash scripts/package-client-rpm.sh \
+            "target/${{ inputs.target }}/release/mirrorproxy" \
+            "$version" "${{ inputs.package_arch }}" .
+          for rpm in mirrorproxy-*.rpm; do
+            sha256sum "$rpm" >"$rpm.sha256"
+          done
+      - uses: actions/upload-artifact@v6
+        with:
+          overwrite: true
+          name: client-${{ inputs.artifact || inputs.target }}
+          path: |
+            mirrorproxy-client-*.tar.gz
+            mirrorproxy-client-*.tar.gz.sha256
+            mirrorproxy-client-*.zip
+            mirrorproxy-client-*.zip.sha256
+            mirrorproxy_*.deb
+            mirrorproxy_*.deb.sha256
+            mirrorproxy-*.rpm
+            mirrorproxy-*.rpm.sha256
+            mirrorproxy-client-*.exe
+            mirrorproxy-client-*.exe.sha256
+          if-no-files-found: error
+
+  server:
+    if: inputs.component == 'server'
+    runs-on: ${{ inputs.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v5
+        if: runner.os == 'Windows'
+        with:
+          path: ${{ runner.temp }}/strawberry-perl-5.42.3.1-portable.zip
+          key: windows-perl-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/setup-windows-build.ps1') }}
+      - name: Prepare Windows OpenSSL build tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/setup-windows-build.ps1
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ inputs.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3, Node 24
+        with:
+          prefix-key: mirrorproxy-rust-v1
+          shared-key: ${{ runner.os }}-${{ runner.arch }}-${{ inputs.target }}-release-server
+          env-vars: CARGO CC CFLAGS CXX CMAKE RUST OPENSSL PKG_CONFIG AR
+      - uses: actions/setup-python@v6
+        if: runner.os == 'Windows'
+        with:
+          python-version: '3.13'
+      - uses: ./.github/actions/download-web
+        with:
+          name: release-web-console
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-geoip
+          path: geoip
+      - name: Install musl linker
+        if: inputs.target == 'x86_64-unknown-linux-musl'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes musl-tools
+      - name: Install ARM64 linker
+        if: inputs.target == 'aarch64-unknown-linux-gnu'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes gcc-aarch64-linux-gnu
+      - name: Build server
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          GIT_COMMIT="${GITHUB_SHA}" \
+          BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+          cargo build --locked --release -p mirrorproxy-server --target ${{ inputs.target }}
+      - name: Build Windows server
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:GIT_COMMIT = $env:GITHUB_SHA
+          $env:BUILD_TIME = [DateTime]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+          cargo build --locked --release -p mirrorproxy-server --target ${{ inputs.target }}
+          if ($LASTEXITCODE -ne 0) { throw 'Windows server build failed' }
+      - name: Package server
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          staging="mirrorproxy-server-${{ inputs.target }}"
+          mkdir "$staging"
+          cp "target/${{ inputs.target }}/release/mirrorproxy-server" "$staging/mirrorproxy-server"
+          cp config.example.toml "$staging/config.example.toml"
+          cp -R geoip "$staging/geoip"
+          chmod +x "$staging/mirrorproxy-server"
+          tar -czf "${{ inputs.archive }}" -C "$staging" mirrorproxy-server config.example.toml geoip
+          shasum -a 256 "${{ inputs.archive }}" > "${{ inputs.archive }}.sha256"
+      - name: Package and verify Windows server
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $staging = "mirrorproxy-server-${{ inputs.target }}"
+          New-Item -ItemType Directory -Path $staging | Out-Null
+          Copy-Item "target/${{ inputs.target }}/release/mirrorproxy-server.exe" "$staging/mirrorproxy-server.exe"
+          Copy-Item config.example.toml $staging
+          Copy-Item -Recurse geoip $staging
+          $archive = "${{ inputs.archive }}"
+          Compress-Archive -Path "$staging/*" -DestinationPath $archive
+          $hash = (Get-FileHash -Algorithm SHA256 $archive).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText("$archive.sha256", "$hash  $archive`n", [Text.Encoding]::ASCII)
+          Expand-Archive -Path $archive -DestinationPath verified-server
+          $architecture = if ('${{ inputs.target }}' -eq 'aarch64-pc-windows-msvc') { 'arm64' } else { 'x64' }
+          python scripts/check-windows-runtime.py --architecture $architecture verified-server/mirrorproxy-server.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged server runtime dependency check failed' }
+          & ./verified-server/mirrorproxy-server.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Server version check failed' }
+          python scripts/smoke-source-details.py verified-server/mirrorproxy-server.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Packaged server protocol smoke failed' }
+      - name: Build native Linux packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes rpm
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' crates/server/Cargo.toml | head -n1)"
+          ./scripts/package-linux.sh \
+            "target/${{ inputs.target }}/release/mirrorproxy-server" \
+            "$version" "${{ inputs.package_arch }}" .
+          for package in mirrorproxy-server_*.deb mirrorproxy-server-*.rpm; do
+            sha256sum "$package" >"$package.sha256"
+          done
+      - uses: actions/upload-artifact@v6
+        with:
+          overwrite: true
+          name: server-${{ inputs.target }}
+          path: |
+            ${{ inputs.archive }}
+            ${{ inputs.archive }}.sha256
+            mirrorproxy-server_*.deb
+            mirrorproxy-server-*.rpm
+            mirrorproxy-server_*.deb.sha256
+            mirrorproxy-server-*.rpm.sha256
+
+  nightly:
+    needs: [client, server]
+    # Each invocation runs exactly one of the two build jobs.
+    if: >-
+      ${{ !cancelled() && inputs.nightly && github.ref == 'refs/heads/main' &&
+          github.event_name != 'pull_request' &&
+          (needs.client.result == 'success' || needs.server.result == 'success') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: mirrorproxy-nightly-assets
+      queue: max
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.component }}-${{ inputs.artifact || inputs.target }}
+          path: release-artifacts
+      - name: Publish this target and refresh Nightly checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_ARCHIVE: ${{ inputs.archive }}
+        run: python3 scripts/publish-nightly.py
