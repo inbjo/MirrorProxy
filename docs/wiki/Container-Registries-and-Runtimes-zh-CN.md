@@ -54,3 +54,9 @@ MirrorProxy 服务端凭据；上游的 `401`/`403` 会作为权限边界保留�
 - NAS 界面搜索和命令行拉取可能走不同链路，先以真实 `pull` 和日志定位。
 
 [English](Container-Registries-and-Runtimes)
+
+## OCI 多上游故障排查
+
+对于 GET 和 HEAD 请求，MirrorProxy 按配置顺序尝试上游。连接失败、重定向被拒、Token 认证出错或 HTTP 响应失败时，会尝试下一个候选。每个候选独立认证，未受信任的 Token 签发域名仍会被拒绝。分段响应（206）或缓存验证成功（304）时停止切换。开始传输正文后若发生中断，不再重试。
+
+在服务端日志中查找 `trying next OCI upstream` 和 `all OCI upstreams failed`，按尝试序号和上游来源对照配置。全部失败时，响应头 `X-MirrorProxy-OCI-Attempts` 表示尝试次数。最后一个 Registry 的 HTTP 响应保留原状态码和正文。本地生成的错误在 `error` 之外还会返回 `attempts`、`stage` 和 `reason`。若阶段为 `token_realm`，请核对签发域名和 `[oci_token_issuers]`。若为 `token_dns`，请在服务端容器内检查 A 和 AAAA 记录。若为 `token_fetch`，请检查网络连通性及认证服务响应。

@@ -55,3 +55,9 @@ projects can be pulled, not that private content is available.
 - NAS search and CLI pulls may use different paths. Diagnose with real pulls and logs.
 
 [简体中文](Container-Registries-and-Runtimes-zh-CN)
+
+## Troubleshoot multiple OCI upstreams
+
+For GET and HEAD requests, MirrorProxy tries configured endpoints in order until one succeeds. Connection failures, rejected redirects, token errors and unsuccessful HTTP responses can trigger a switch. Each candidate starts its own authentication flow. An untrusted token issuer stays blocked. A partial response (206) or cache validation (304) ends the search. Once streaming starts, a transfer failure cannot trigger another attempt.
+
+Look for `trying next OCI upstream` and `all OCI upstreams failed` in server logs. Match the attempt number and origin to the configured list. If all attempts fail, `X-MirrorProxy-OCI-Attempts` reports the count. A final registry response retains its status and body. Locally generated failures include `attempts`, `stage` and `reason` alongside `error`. For `token_realm`, check the issuer against `[oci_token_issuers]`. For `token_dns`, inspect both A and AAAA records inside the server container. For `token_fetch`, check connectivity and the token service response.

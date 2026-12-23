@@ -1,7 +1,8 @@
 use axum::{
     extract::{Path, State},
     http::{header, HeaderMap, HeaderValue, Method},
-    response::Response,
+    response::{IntoResponse, Response},
+    Json,
 };
 use futures_util::TryStreamExt;
 use reqwest::{header::WWW_AUTHENTICATE, Url};
@@ -102,7 +103,7 @@ pub(super) async fn forward_with_public_auth(
     let config = state.config();
     let candidates = config.upstream_candidates_for(&url);
     for (index, candidate) in candidates.iter().enumerate() {
-        let response = send_with_public_auth(
+        let result = send_with_public_auth(
             state,
             registry,
             reqwest_method.clone(),
@@ -110,14 +111,95 @@ pub(super) async fn forward_with_public_auth(
             incoming_headers,
             &config,
         )
-        .await?;
-        if response.status() != reqwest::StatusCode::OK && index + 1 < candidates.len() {
-            tracing::info!(upstream = %candidate, status = %response.status(), next_upstream = %candidates[index + 1], "upstream did not return 200; trying the next configured endpoint");
+        .await;
+
+        // Decide before streaming. Never replay a partially delivered blob.
+        let (stage, reason, status) = match result {
+            Ok(response)
+                if matches!(
+                    response.status(),
+                    reqwest::StatusCode::OK
+                        | reqwest::StatusCode::PARTIAL_CONTENT
+                        | reqwest::StatusCode::NOT_MODIFIED
+                ) =>
+            {
+                return response_to_axum(response).await;
+            }
+            Ok(ref response) => ("registry", "http_status", response.status()),
+            Err((stage, ref error)) => (stage, failure_reason(stage, error), error.status_code()),
+        };
+        let upstream_status = match &result {
+            Ok(response) => Some(response.status().as_u16()),
+            Err((_, ProxyError::Upstream(error))) => error.status().map(|s| s.as_u16()),
+            _ => None,
+        };
+        let attempt = index + 1;
+        let total = candidates.len();
+        let upstream = candidate.origin().ascii_serialization();
+        let registry = registry.config_name();
+        if let Some(next) = candidates.get(attempt) {
+            tracing::warn!(
+                registry,
+                attempt,
+                total,
+                upstream,
+                next_upstream = %next.origin().ascii_serialization(),
+                stage,
+                reason,
+                upstream_status,
+                "trying next OCI upstream"
+            );
             continue;
         }
-        return response_to_axum(response).await;
+        tracing::warn!(
+            registry,
+            attempt,
+            total,
+            upstream,
+            stage,
+            reason,
+            upstream_status,
+            status = status.as_u16(),
+            "all OCI upstreams failed"
+        );
+        let mut response = match result {
+            Ok(response) => response_to_axum(response).await?,
+            Err((_, error)) => {
+                // reqwest errors can include query strings from signed URLs.
+                let message = match error {
+                    ProxyError::Upstream(_) => "upstream request failed".to_owned(),
+                    _ => error.to_string(),
+                };
+                (
+                    status,
+                    Json(serde_json::json!({
+                        "error": message, "attempts": total, "stage": stage, "reason": reason
+                    })),
+                )
+                    .into_response()
+            }
+        };
+        response
+            .headers_mut()
+            .insert("x-mirrorproxy-oci-attempts", HeaderValue::from(total));
+        return Ok(response);
     }
     unreachable!("every OCI request has at least one upstream candidate")
+}
+
+fn failure_reason(stage: &str, error: &ProxyError) -> &'static str {
+    match error {
+        ProxyError::Upstream(e) if e.is_timeout() => "timeout",
+        ProxyError::Upstream(e) if e.is_connect() => "connection_failed",
+        ProxyError::Upstream(e) if e.is_status() => "http_status",
+        ProxyError::UnsafeRedirect => "unsafe_redirect",
+        ProxyError::UnsupportedTarget => "target_rejected",
+        ProxyError::InvalidUrl if stage == "token_dns" => "resolution_failed",
+        ProxyError::InvalidUrl if stage == "token_fetch" => "invalid_token_response_or_config",
+        ProxyError::InvalidUrl => "invalid_url",
+        ProxyError::MetadataTooLarge => "metadata_too_large",
+        _ => "request_failed",
+    }
 }
 
 async fn send_with_public_auth(
@@ -127,7 +209,7 @@ async fn send_with_public_auth(
     url: Url,
     incoming_headers: &HeaderMap,
     config: &crate::config::Config,
-) -> Result<reqwest::Response, ProxyError> {
+) -> Result<reqwest::Response, (&'static str, ProxyError)> {
     let client = state.client();
     let request = super::upstream_request(
         &client,
@@ -137,7 +219,9 @@ async fn send_with_public_auth(
         config,
     );
 
-    let response = super::send_upstream_request(&client, config, request).await?;
+    let response = super::send_upstream_request(&client, config, request)
+        .await
+        .map_err(|err| ("registry", err))?;
     if response.status() != reqwest::StatusCode::UNAUTHORIZED {
         return Ok(response);
     }
@@ -151,11 +235,25 @@ async fn send_with_public_auth(
         return Ok(response);
     };
 
-    let challenged_url = response.url().clone();
-    let token = fetch_bearer_token(config, registry, &challenged_url, &challenge).await?;
+    let realm = validate_bearer_realm(config, registry, response.url(), &challenge.realm)
+        .map_err(|err| ("token_realm", err))?;
+    let resolved = if should_delegate_dns_to_outbound_proxy(config, &realm) {
+        None
+    } else {
+        Some(
+            public_destination_addresses(&realm)
+                .await
+                .map_err(|err| ("token_dns", err))?,
+        )
+    };
+    let token = fetch_bearer_token(config, realm, resolved.as_deref(), &challenge)
+        .await
+        .map_err(|err| ("token_fetch", err))?;
     let retry = super::upstream_request(&client, method, url, incoming_headers, config);
 
-    super::send_upstream_request(&client, config, retry.bearer_auth(token)).await
+    super::send_upstream_request(&client, config, retry.bearer_auth(token))
+        .await
+        .map_err(|err| ("registry_retry", err))
 }
 
 async fn response_to_axum(response: reqwest::Response) -> Result<Response, ProxyError> {
@@ -288,17 +386,10 @@ fn parse_bearer_challenge(value: &str) -> Option<BearerChallenge> {
 
 async fn fetch_bearer_token(
     config: &crate::config::Config,
-    registry: OciRegistry,
-    challenged_url: &Url,
+    mut url: Url,
+    resolved: Option<&[std::net::SocketAddr]>,
     challenge: &BearerChallenge,
 ) -> Result<String, ProxyError> {
-    let mut url = validate_bearer_realm(config, registry, challenged_url, &challenge.realm)?;
-    let delegate_dns = should_delegate_dns_to_outbound_proxy(config, &url);
-    let resolved = if delegate_dns {
-        None
-    } else {
-        Some(public_destination_addresses(&url).await?)
-    };
     if let Some(service) = challenge.service.as_deref() {
         url.query_pairs_mut().append_pair("service", service);
     }
@@ -310,7 +401,7 @@ async fn fetch_bearer_token(
     let mut client_builder = crate::build_upstream_client_builder(config)
         .map_err(|_| ProxyError::InvalidUrl)?
         .redirect(reqwest::redirect::Policy::none());
-    if let Some(resolved) = resolved.as_deref() {
+    if let Some(resolved) = resolved {
         client_builder = client_builder.resolve_to_addrs(host, resolved);
     }
     let client = client_builder.build()?;
@@ -517,6 +608,7 @@ fn should_forward_oci_response_header(name: &header::HeaderName) -> bool {
             | "transfer-encoding"
             | "upgrade"
             | "x-mirrorproxy-cache"
+            | "x-mirrorproxy-oci-attempts"
     )
 }
 

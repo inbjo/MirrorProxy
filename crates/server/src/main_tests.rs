@@ -5714,3 +5714,134 @@ async fn admin_proxy_pause_blocks_all_proxy_routes_and_exposes_reason_publicly()
     assert!(!app.state.config().proxy_pause.enabled);
     let _ = std::fs::remove_file(&db_path);
 }
+
+#[tokio::test]
+async fn oci_failover_retries_independent_candidates_and_preserves_final_response() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls = seen.clone();
+    let upstream = Router::new().fallback(move |request: Request<Body>| {
+        let calls = calls.clone();
+        async move {
+            assert!(!request.headers().contains_key(header::AUTHORIZATION));
+            assert!(!request.headers().contains_key(header::COOKIE));
+            assert_eq!(request.uri().query(), Some("ns=docker.io"));
+            let prefix = request
+                .uri()
+                .path()
+                .strip_suffix("/v2/rmqtt/rmqtt/manifests/latest")
+                .unwrap();
+            calls.lock().unwrap().push(prefix.to_owned());
+            match prefix {
+                "" => StatusCode::FORBIDDEN.into_response(),
+                "/realm" => (
+                    StatusCode::UNAUTHORIZED,
+                    [(
+                        header::WWW_AUTHENTICATE,
+                        r#"Bearer realm="https://issuer.invalid/token?secret=hidden""#,
+                    )],
+                )
+                    .into_response(),
+                "/dns" => (
+                    StatusCode::UNAUTHORIZED,
+                    [(
+                        header::WWW_AUTHENTICATE,
+                        r#"Bearer realm="https://127.0.0.1/token""#,
+                    )],
+                )
+                    .into_response(),
+                "/redirect" => (
+                    StatusCode::FOUND,
+                    [(header::LOCATION, "http://127.0.0.1:1/private")],
+                )
+                    .into_response(),
+                "/missing" => (
+                    StatusCode::NOT_FOUND,
+                    [("x-mirrorproxy-oci-attempts", "999")],
+                    "manifest unknown",
+                )
+                    .into_response(),
+                "/ok" => (
+                    [("x-mirrorproxy-oci-attempts", "999")],
+                    r#"{"schemaVersion":2}"#,
+                )
+                    .into_response(),
+                _ => panic!("unexpected candidate"),
+            }
+        }
+    });
+    let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let unavailable = format!("http://{}", closed.local_addr().unwrap());
+    drop(closed);
+    for last in ["/ok", "/missing", "/realm", "/dns", "/closed"] {
+        let mut config = Config::default();
+        config
+            .oci_token_issuers
+            .insert("docker_hub".into(), vec!["https://127.0.0.1".into()]);
+        let endpoint = if last == "/closed" {
+            unavailable.clone()
+        } else {
+            format!("{base}{last}")
+        };
+        config.upstreams.docker_hub =
+            format!("{base}, {unavailable}, {base}/realm, {base}/dns, {base}/redirect, {endpoint}");
+        let response = build_router(config)
+            .await
+            .unwrap()
+            .oneshot(
+                Request::builder()
+                    .uri("/v2/rmqtt/rmqtt/manifests/latest?ns=docker.io")
+                    .header(header::AUTHORIZATION, "Bearer client-secret")
+                    .header(header::COOKIE, "session=private")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let mut expected = vec!["", "/realm", "/dns", "/redirect"];
+        if last != "/closed" {
+            expected.push(last);
+        }
+        assert_eq!(std::mem::take(&mut *seen.lock().unwrap()), expected);
+        let status = response.status();
+        let attempts = response
+            .headers()
+            .get("x-mirrorproxy-oci-attempts")
+            .cloned();
+        let body = to_bytes(response.into_body(), 1024).await.unwrap();
+        if last == "/ok" {
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, r#"{"schemaVersion":2}"#);
+            assert!(attempts.is_none());
+            continue;
+        }
+        assert_eq!(attempts.unwrap(), "6");
+        if last == "/missing" {
+            assert_eq!(status, StatusCode::NOT_FOUND);
+            assert_eq!(body, "manifest unknown");
+            continue;
+        }
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["attempts"], 6);
+        assert!(!json.to_string().contains("hidden"));
+        assert!(!json.to_string().contains("127.0.0.1"));
+        if last == "/closed" {
+            assert_eq!(status, StatusCode::BAD_GATEWAY);
+            assert_eq!(json["reason"], "connection_failed");
+        } else {
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert_eq!(json["error"], "unsupported proxy target");
+            assert_eq!(
+                json["stage"],
+                if last == "/realm" {
+                    "token_realm"
+                } else {
+                    "token_dns"
+                }
+            );
+        }
+    }
+    server.abort();
+}
