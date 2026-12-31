@@ -19,3 +19,4 @@ mirrorproxy.sqlite3-wal
 /web/.umi-production/
 
 /web/build/no-node-crypto/node_modules/
+/web/build/html-minifier/node_modules/

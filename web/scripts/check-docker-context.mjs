@@ -18,6 +18,7 @@ const runtime = readFileSync(new URL('../src/app.tsx', import.meta.url), 'utf8')
 assert.match(stylesheet, /@import\s+["']\.\/tokens\.css["']/)
 assert.match(dockerfile, /COPY\s+web\/\s+\.\//)
 assert.match(dockerfile, /COPY\s+web\/build\/no-node-crypto\//)
+assert.match(dockerfile, /COPY\s+web\/build\/html-minifier\//)
 const serverBuild = dockerfile.split(/AS server-build\s*/)[1]?.split(/^FROM /m)[0]
 assert(serverBuild, 'Docker must contain a server build stage')
 for (const script of ['install.sh', 'install.ps1']) {

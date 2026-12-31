@@ -6,6 +6,7 @@ FROM --platform=$BUILDPLATFORM ${BASE_IMAGE_REGISTRY}/node:${NODE_VERSION} AS we
 WORKDIR /app/web
 COPY web/package.json web/package-lock.json ./
 COPY web/build/no-node-crypto/ ./build/no-node-crypto/
+COPY web/build/html-minifier/ ./build/html-minifier/
 RUN --mount=type=cache,target=/root/.npm \
     npm ci
 COPY web/ ./

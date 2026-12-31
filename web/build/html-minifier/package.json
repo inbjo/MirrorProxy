@@ -1,0 +1,9 @@
+{
+  "name": "@mirrorproxy/html-minifier-adapter",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.cjs",
+  "peerDependencies": {
+    "html-minifier": "^5.8.3"
+  }
+}

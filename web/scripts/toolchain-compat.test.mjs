@@ -186,3 +186,21 @@ test('Umi type-checker preserves legacy issue file matching', () => {
   assert.equal(matches({ ...issue, file: '/workspace/vendor/example.ts' }), false)
   assert.equal(matches({ ...issue, severity: 'warning' }), false)
 })
+
+test('HTML Webpack plugin can minify through the maintained ESM package', async () => {
+  const fromPlugin = fromPackage('html-webpack-plugin')
+  assert.equal(fromPlugin.resolve('html-minifier-terser'), require.resolve('../build/html-minifier/index.cjs'))
+  const { minify } = fromPlugin('html-minifier-terser')
+  const html = await minify('<!doctype html><!-- remove --><p>Mirror   Proxy</p><script type="text/javascript" src="/umi.js"></script>', {
+    collapseWhitespace: true,
+    keepClosingSlash: true,
+    removeComments: true,
+    removeRedundantAttributes: true,
+    removeScriptTypeAttributes: true,
+    removeStyleLinkTypeAttributes: true,
+    useShortDoctype: true,
+  })
+  assert.doesNotMatch(html, /<!--/)
+  assert.match(html, /<p>Mirror Proxy<\/p>/)
+  assert.match(html, /<script src="\/umi.js"><\/script>/)
+})
