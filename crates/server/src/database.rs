@@ -327,9 +327,17 @@ pub struct UserBillingProfile {
     pub user_monthly_limit_bytes: Option<u64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BillingLimits {
+    pub user_id: i64,
+    pub group_id: Option<i64>,
+    pub user_limit: Option<i64>,
+    pub group_limit: Option<i64>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HierarchicalReservationOutcome {
-    Reserved { group_id: Option<i64> },
+    Reserved(BillingLimits),
     Exceeded { scope: &'static str },
 }
 
@@ -355,7 +363,8 @@ pub struct TrafficOverview {
     pub request_count: u64,
     pub response_bytes: u64,
     pub error_count: u64,
-    pub quota_exceeded: bool,
+    #[serde(skip)]
+    pub reserved_bytes: u64,
     pub daily: Vec<TrafficDailyPoint>,
     pub targets: Vec<TrafficTargetPoint>,
 }
@@ -3030,6 +3039,40 @@ impl Database {
             _ => default_user_limit.map(limit_to_i64),
         };
 
+        let limits = BillingLimits {
+            user_id,
+            group_id,
+            user_limit,
+            group_limit,
+        };
+        Self::reserve_for_profile(transaction, month, limits, global_limit, bytes).await
+    }
+
+    // Keep the original billing group and limits when extending a live response.
+    pub async fn extend_reservation(
+        &self,
+        month: &str,
+        limits: BillingLimits,
+        global_limit: Option<u64>,
+        bytes: i64,
+    ) -> anyhow::Result<HierarchicalReservationOutcome> {
+        Self::reserve_for_profile(self.pool.begin().await?, month, limits, global_limit, bytes)
+            .await
+    }
+
+    async fn reserve_for_profile(
+        mut transaction: Transaction<'_, Sqlite>,
+        month: &str,
+        limits: BillingLimits,
+        global_limit: Option<u64>,
+        bytes: i64,
+    ) -> anyhow::Result<HierarchicalReservationOutcome> {
+        let BillingLimits {
+            user_id,
+            group_id,
+            user_limit,
+            group_limit,
+        } = limits;
         sqlx::query("INSERT OR IGNORE INTO traffic_monthly (month) VALUES (?)")
             .bind(month)
             .execute(&mut *transaction)
@@ -3091,7 +3134,7 @@ impl Database {
             }
         }
         transaction.commit().await?;
-        Ok(HierarchicalReservationOutcome::Reserved { group_id })
+        Ok(HierarchicalReservationOutcome::Reserved(limits))
     }
 
     pub async fn try_reserve_monthly_bytes(
@@ -3384,18 +3427,18 @@ impl Database {
 
     pub async fn traffic_overview(&self, month: &str) -> anyhow::Result<TrafficOverview> {
         let row = sqlx::query(
-            "SELECT request_count, response_bytes, error_count, quota_exceeded FROM traffic_monthly WHERE month = ?",
+            "SELECT request_count, response_bytes, error_count, reserved_bytes FROM traffic_monthly WHERE month = ?",
         )
         .bind(month)
         .fetch_optional(&self.pool)
         .await?;
-        let (request_count, response_bytes, error_count, quota_exceeded) = row
+        let (request_count, response_bytes, error_count, reserved_bytes) = row
             .map(|row| {
                 Ok::<_, sqlx::Error>((
                     row.try_get::<i64, _>("request_count")?,
                     row.try_get::<i64, _>("response_bytes")?,
                     row.try_get::<i64, _>("error_count")?,
-                    row.try_get::<i64, _>("quota_exceeded")?,
+                    row.try_get::<i64, _>("reserved_bytes")?,
                 ))
             })
             .transpose()?
@@ -3438,7 +3481,7 @@ impl Database {
             request_count: as_u64(request_count),
             response_bytes: as_u64(response_bytes),
             error_count: as_u64(error_count),
-            quota_exceeded: quota_exceeded != 0,
+            reserved_bytes: as_u64(reserved_bytes),
             daily,
             targets,
         })

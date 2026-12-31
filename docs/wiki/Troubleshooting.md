@@ -80,7 +80,24 @@ group usage by UTC day.
 Monthly traffic is keyed by the configured timezone's calendar month; it does not
 carry over and needs no scheduled reset. Admission checks billed bytes **plus
 in-flight reservations**, while the console's remaining traffic subtracts billed
-bytes. Each proxy request reserves 8 MiB, or 16 MiB with bidirectional accounting.
+bytes. The initial reservation is 8 MiB, or 16 MiB with bidirectional accounting.
+
+For a known response length the proxy reserves any additional billed bytes before
+sending headers. If the response cannot fit, the proxy returns 503 (stop) or 429
+(throttle). For streams, each chunk must fit the reservation before delivery.
+If an extension fails the stream ends with an error. Only bytes already emitted
+are billed. Check the download digest before using a partial or retried file.
+The global, user and group limits and billing month are those at admission.
+When lowering or enabling a limit, let existing transfers finish first if the
+new ceiling must apply to all traffic.
+
+The admin overview and public page use the same global admission check.
+In `/admin/api/stats`, `quota.status` is `available`, `reserved` (insufficient
+capacity for the next reservation) or `exhausted` (billed usage reached the
+limit). Only the last sets `quota.exceeded`. After increasing the limit,
+refresh statistics to verify the unchanged usage and updated balance.
+No billing reset or migration is required. Rolling back the binary restores
+the earlier admission-only check and can allow overages again.
 
 In v1.7.1 and earlier, a cancelled handler or discarded response body could leave
 its reservation in SQLite and omit partial delivery from billing. The cancellation
@@ -134,9 +151,7 @@ UPDATE group_traffic_monthly SET reserved_bytes = 0;
 COMMIT;
 ```
 
-If the current month's billed usage is below the active global limit (or that
-limit is disabled), also clear **that month's** stale `quota_exceeded` flag. Use
-the persisted runtime configuration and its timezone, not just TOML defaults.
+The historical `quota_exceeded` flag needs no manual change.
 Preserve `response_bytes`, account quotas and historical billing; lost partial
 delivery cannot be reconstructed from the aggregate reservation counter. Do not
 run periodic resets or clear reservations while requests are active.

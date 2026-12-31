@@ -504,7 +504,7 @@ describe('proxy pause banner and admin overview controls', () => {
         request_count: 10,
         response_bytes: billedBytes,
         error_count: 0,
-        quota: { enabled: true, monthly_limit_bytes: 500 * 1024 * 1024 * 1024, remaining_bytes: 500 * 1024 * 1024 * 1024 - billedBytes, exceeded: false, timezone: 'local', on_exceeded: 'stop_proxy' },
+        quota: { enabled: true, monthly_limit_bytes: 500 * 1024 * 1024 * 1024, remaining_bytes: 500 * 1024 * 1024 * 1024 - billedBytes, status: billedBytes ? 'reserved' : 'available', exceeded: false, timezone: 'local', on_exceeded: 'stop_proxy' },
         daily: [],
         targets: [],
       })
@@ -526,10 +526,12 @@ describe('proxy pause banner and admin overview controls', () => {
 
     render(<App />)
     const resetButton = await screen.findByRole('button', { name: '重置计费流量' })
+    expect(await screen.findByText('代理流量额度暂不可用')).toBeTruthy()
     fireEvent.click(resetButton)
     const confirmReset = await screen.findByRole('button', { name: '确认重置' })
     fireEvent.click(confirmReset)
     await waitFor(() => expect(resetCalls.length).toBe(1))
+    await waitFor(() => expect(screen.queryByText('代理流量额度暂不可用')).toBeNull())
 
     const pauseButton = screen.getByRole('button', { name: '临时关闭代理' })
     fireEvent.click(pauseButton)

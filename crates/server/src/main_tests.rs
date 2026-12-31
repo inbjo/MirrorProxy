@@ -5845,3 +5845,127 @@ async fn oci_failover_retries_independent_candidates_and_preserves_final_respons
     }
     server.abort();
 }
+
+#[tokio::test]
+async fn raising_monthly_limit_restores_admin_and_public_status_without_reset() {
+    let (state, credentials) = admin_test_state().await;
+    let session = state
+        .database
+        .login(&credentials.username, &credentials.password)
+        .await
+        .unwrap()
+        .unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::COOKIE,
+        format!("{ADMIN_SESSION_COOKIE}={}", session.token)
+            .parse()
+            .unwrap(),
+    );
+    let mut config = Config::default();
+    let (day, month) = quota_period(&config.quota.timezone);
+    let gb = 1u64 << 30;
+    state
+        .database
+        .record_proxy_response(database::ProxyTrafficRecord {
+            day: &day,
+            month: &month,
+            target_code: "npm",
+            method: "GET",
+            path: "/npm/pkg",
+            status_code: 200,
+            response_bytes: 307 * gb,
+            delivered_response_bytes: 307 * gb,
+            stream_error: false,
+            reserved_bytes: 0,
+            user_id: None,
+            group_id: None,
+            location: &geoip::GeoLocation::default(),
+        })
+        .await
+        .unwrap();
+    state
+        .database
+        .mark_month_quota_exceeded(&month)
+        .await
+        .unwrap();
+    for (enabled, limit, expected) in [
+        (true, 300, "exhausted"),
+        (true, 500, "available"),
+        (true, 500, "reserved"),
+        (false, 300, "available"),
+    ] {
+        config.quota.enabled = enabled;
+        config.quota.monthly_gb = limit;
+        state.runtime.write().unwrap().config = Arc::new(config.clone());
+        if expected == "reserved" {
+            assert!(state
+                .database
+                .try_reserve_monthly_bytes(&month, 500 * gb, 193 * gb)
+                .await
+                .unwrap());
+        }
+        let response = admin_stats(headers.clone(), State(state.clone())).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), usize::MAX).await.unwrap())
+                .unwrap();
+        assert_eq!(json["response_bytes"], 307 * gb);
+        assert_eq!(json["quota"]["status"], expected);
+        assert_eq!(json["quota"]["exceeded"], expected == "exhausted");
+        assert_eq!(
+            json["quota"]["remaining_bytes"],
+            serde_json::json!(enabled.then_some(limit.saturating_sub(307) * gb))
+        );
+        assert_eq!(
+            public_quota_status(&state.database, &config, &month).await,
+            expected
+        );
+    }
+}
+
+#[tokio::test]
+async fn oversized_content_length_is_rejected_by_proxy_before_body_delivery() {
+    for (policy, status) in [("stop_proxy", 503), ("throttle", 429)] {
+        let mut config = Config::default();
+        config.quota.enabled = true;
+        config.quota.monthly_gb = 1;
+        config.quota.bidirectional_accounting = true;
+        config.quota.on_exceeded = policy.into();
+        let state = build_application(config).await.unwrap().state;
+        let (_, month) = quota_period(&state.config().quota.timezone);
+        let app = Router::new()
+            .route(
+                "/npm/large",
+                get(|| async {
+                    Response::builder()
+                        .header(header::CONTENT_LENGTH, 536870913u64)
+                        .body(Body::from_stream(futures_util::stream::pending::<
+                            Result<bytes::Bytes, std::io::Error>,
+                        >()))
+                        .unwrap()
+                }),
+            )
+            .layer(middleware::from_fn_with_state(
+                state.clone(),
+                rate_limit_middleware,
+            ));
+        let response = app
+            .oneshot(
+                Request::builder()
+                    .uri("/npm/large")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        let json: serde_json::Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 1024).await.unwrap()).unwrap();
+        assert_eq!(json["scope"], "global");
+        assert_eq!(
+            state.database.monthly_quota_totals(&month).await.unwrap(),
+            (0, 0)
+        );
+    }
+}

@@ -102,6 +102,7 @@ export type AdminStats = {
     monthly_limit_bytes: number | null
     remaining_bytes: number | null
     exceeded: boolean
+    status?: PublicConfig['quota']['status']
     timezone: string
     on_exceeded: string
   }

@@ -558,7 +558,8 @@ test('refreshes statistics from the admin console', async ({ page }) => {
   await page.route('**/admin/api/admins', route => route.fulfill({ json: [] }))
   await page.route('**/admin/api/stats', route => {
     statsRequests += 1
-    return route.fulfill({ json: { ...adminStats, request_count: statsRequests } })
+    const status = ['exhausted', 'reserved', 'available'][statsRequests - 1] ?? 'available'
+    return route.fulfill({ json: { ...adminStats, request_count: statsRequests, quota: { ...adminStats.quota, status, exceeded: status === 'exhausted' } } })
   })
 
   await page.goto('/admin')
@@ -566,8 +567,13 @@ test('refreshes statistics from the admin console', async ({ page }) => {
   await page.getByLabel('Administrator password').fill('correct-password')
   await page.getByRole('button', { name: 'Sign in' }).click()
   await expect(page.locator('.console-metrics').getByText('1', { exact: true })).toBeVisible()
+  await expect(page.getByText('Proxy is stopped by the monthly traffic limit')).toBeVisible()
   await page.getByRole('button', { name: 'Refresh stats' }).click()
   await expect(page.locator('.console-metrics').getByText('2', { exact: true })).toBeVisible()
+  await expect(page.getByText('Proxy traffic allowance is temporarily unavailable')).toBeVisible()
+  await page.getByRole('button', { name: 'Refresh stats' }).click()
+  await expect(page.locator('.console-metrics').getByText('3', { exact: true })).toBeVisible()
+  await expect(page.locator('.console-overview .ant-alert')).toHaveCount(0)
 })
 
 test('operates the v1.3 cache, alerts, and adaptive upstream controls', async ({ page }) => {

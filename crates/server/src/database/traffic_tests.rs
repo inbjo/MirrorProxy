@@ -1,6 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use axum::{body::Body, response::Response};
+use axum::{body::Body, http::StatusCode, response::Response};
 use bytes::Bytes;
 use futures_util::{stream, StreamExt};
 
@@ -365,7 +365,7 @@ async fn changing_billing_group_during_download_settles_original_group() {
         .await
         .unwrap();
     let guard = traffic(&database, Some(user.id))
-        .reserve(Some(LIMIT), None, RESERVED)
+        .reserve(Some(LIMIT), None, 2)
         .await
         .unwrap();
     database
@@ -515,4 +515,118 @@ async fn sqlite_read_only_rejects_reservations_without_changing_usage() {
         .try_reserve_monthly_bytes(MONTH, LIMIT, RESERVED)
         .await
         .unwrap());
+}
+
+#[tokio::test]
+async fn streaming_extension_stops_before_unfunded_chunk_and_bills_only_sent_data() {
+    let (database, _) = Database::open(":memory:").await.unwrap();
+    let guard = traffic(&database, None)
+        .reserve(Some(10), None, 4)
+        .await
+        .unwrap();
+    let chunks =
+        ["ab", "cde", "f"].map(|s| Ok::<_, std::io::Error>(Bytes::from_static(s.as_bytes())));
+    let response = Response::new(Body::from_stream(stream::iter(chunks)));
+    let (guard, response) = guard
+        .prepare(response, StatusCode::SERVICE_UNAVAILABLE)
+        .await
+        .unwrap();
+    let mut body = track_proxy_response(response, guard)
+        .into_body()
+        .into_data_stream();
+    assert_eq!(body.next().await.unwrap().unwrap(), "ab");
+    assert_eq!(body.next().await.unwrap().unwrap(), "cde");
+    assert_eq!(reserved(&database).await, 10);
+    assert!(body.next().await.unwrap().is_err());
+    assert!(body.next().await.is_none());
+    assert_settled(&database, 10, 1).await;
+}
+
+#[tokio::test]
+async fn competing_known_lengths_must_reserve_before_sending_headers() {
+    let (database, _) = Database::open(":memory:").await.unwrap();
+    let a = traffic(&database, None)
+        .reserve(Some(12), None, 2)
+        .await
+        .unwrap();
+    let b = traffic(&database, None)
+        .reserve(Some(12), None, 2)
+        .await
+        .unwrap();
+    let response = || Response::new(Body::from("hello"));
+    let (a, b) = tokio::join!(
+        a.prepare(response(), StatusCode::SERVICE_UNAVAILABLE),
+        b.prepare(response(), StatusCode::SERVICE_UNAVAILABLE)
+    );
+    let (guard, response) = match (a, b) {
+        (Ok(ok), Err(ReservationError::Exceeded("global")))
+        | (Err(ReservationError::Exceeded("global")), Ok(ok)) => ok,
+        _ => panic!("only one reservation should fit"),
+    };
+    assert_eq!(reserved(&database).await, 10);
+    let body = track_proxy_response(response, guard).into_body();
+    assert_eq!(axum::body::to_bytes(body, 10).await.unwrap(), "hello");
+    assert_eq!(database.monthly_quota_totals(MONTH).await.unwrap(), (10, 0));
+}
+
+#[tokio::test]
+async fn extension_checks_personal_and_group_caps_atomically_without_global_cap() {
+    for (user_limit, group_limit, scope) in [(8, 20, "user"), (20, 8, "group")] {
+        let (database, _) = Database::open(":memory:").await.unwrap();
+        let user = database
+            .create_user("admin", "limit@example.com", "Limit", 12)
+            .await
+            .unwrap()
+            .unwrap();
+        let group = database
+            .create_billing_group("admin", "Limited", Some(group_limit))
+            .await
+            .unwrap()
+            .unwrap();
+        database
+            .set_user_billing_profile("admin", user.id, Some(group.id), "custom", Some(user_limit))
+            .await
+            .unwrap();
+        let guard = traffic(&database, Some(user.id))
+            .reserve(None, None, 4)
+            .await
+            .unwrap();
+        assert!(
+            matches!(guard.prepare(Response::new(Body::from("hello")),StatusCode::SERVICE_UNAVAILABLE).await,Err(ReservationError::Exceeded(actual)) if actual == scope)
+        );
+        assert_settled(&database, 0, 1).await;
+        let status: i64 = sqlx::query_scalar("SELECT status_code FROM request_events")
+            .fetch_one(&database.pool)
+            .await
+            .unwrap();
+        assert_eq!(status, 503);
+        for query in [
+            "SELECT response_bytes, reserved_bytes FROM user_traffic_monthly",
+            "SELECT response_bytes, reserved_bytes FROM group_traffic_monthly",
+        ] {
+            let totals: (i64, i64) = sqlx::query_as(query)
+                .fetch_one(&database.pool)
+                .await
+                .unwrap();
+            assert_eq!(totals, (0, 0));
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancellation_during_extension_releases_the_full_reservation() {
+    let (database, _) = Database::open(":memory:").await.unwrap();
+    let guard = traffic(&database, None)
+        .reserve(Some(LIMIT), None, 2)
+        .await
+        .unwrap();
+    let connection = database.pool.acquire().await.unwrap();
+    let mut prepare = Box::pin(guard.prepare(
+        Response::new(Body::from("hello")),
+        StatusCode::SERVICE_UNAVAILABLE,
+    ));
+    assert!(futures_util::poll!(prepare.as_mut()).is_pending());
+    drop(prepare);
+    drop(connection);
+    assert_settled(&database, 0, 1).await;
 }

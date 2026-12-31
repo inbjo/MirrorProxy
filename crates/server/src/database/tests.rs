@@ -877,7 +877,16 @@ async fn records_monthly_and_daily_proxy_traffic() {
     assert_eq!(overview.request_count, 2);
     assert_eq!(overview.response_bytes, 1036);
     assert_eq!(overview.error_count, 1);
-    assert!(overview.quota_exceeded);
+    assert_eq!(overview.reserved_bytes, 0);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT quota_exceeded FROM traffic_monthly WHERE month='2026-07'"
+        )
+        .fetch_one(&database.pool)
+        .await
+        .unwrap(),
+        1
+    );
     assert_eq!(overview.targets[0].target_code, "npm");
 }
 
@@ -1051,7 +1060,12 @@ async fn public_and_user_reservations_share_the_global_traffic_limit() {
             .try_reserve_hierarchical_bytes("2026-07", user.id, Some(10), Some(8), 4)
             .await
             .unwrap(),
-        HierarchicalReservationOutcome::Reserved { group_id: None }
+        HierarchicalReservationOutcome::Reserved(BillingLimits {
+            user_id: user.id,
+            group_id: None,
+            user_limit: Some(8),
+            group_limit: None
+        })
     );
 }
 
@@ -1124,9 +1138,12 @@ async fn hierarchical_quota_reservations_are_atomic_and_usage_is_attributed() {
             .try_reserve_hierarchical_bytes("2026-07", first.id, Some(20), None, 6)
             .await
             .unwrap(),
-        HierarchicalReservationOutcome::Reserved {
-            group_id: Some(group.id)
-        }
+        HierarchicalReservationOutcome::Reserved(BillingLimits {
+            user_id: first.id,
+            group_id: Some(group.id),
+            user_limit: Some(8),
+            group_limit: Some(10)
+        })
     );
     assert_eq!(
         database
@@ -1158,7 +1175,7 @@ async fn hierarchical_quota_reservations_are_atomic_and_usage_is_attributed() {
             .try_reserve_hierarchical_bytes("2026-07", first.id, Some(20), None, 4)
             .await
             .unwrap(),
-        HierarchicalReservationOutcome::Reserved { .. }
+        HierarchicalReservationOutcome::Reserved(_)
     ));
     assert_eq!(
         database

@@ -3274,7 +3274,17 @@ async fn rate_limit_middleware(
             }
         };
         let response = next.run(request).await;
-        return track_proxy_response(response, traffic);
+        return match traffic
+            .prepare(response, quota_rejection_status(&config))
+            .await
+        {
+            Ok((traffic, response)) => track_proxy_response(response, traffic),
+            Err(ReservationError::Exceeded(scope)) => quota_rejection(&state, &config, scope),
+            Err(ReservationError::Database(error)) => {
+                tracing::error!(%error, "quota extension failed");
+                quota_rejection(&state, &config, "internal")
+            }
+        };
     }
 
     next.run(request).await
@@ -3324,19 +3334,22 @@ fn parse_forwarded_ip(value: &str) -> Option<IpAddr> {
         .or_else(|| value.parse::<SocketAddr>().ok().map(|address| address.ip()))
 }
 
+fn quota_rejection_status(config: &Config) -> StatusCode {
+    if config.quota.on_exceeded == "throttle" {
+        StatusCode::TOO_MANY_REQUESTS
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
 fn quota_rejection(state: &AppState, config: &Config, scope: &str) -> Response {
     state.observability.observe_rejection("monthly_quota");
-    let (status, retry_after) = if config.quota.on_exceeded == "throttle" {
-        (
-            StatusCode::TOO_MANY_REQUESTS,
-            HeaderValue::from_static("60"),
-        )
+    let status = quota_rejection_status(config);
+    let retry_after = HeaderValue::from_static(if status == StatusCode::TOO_MANY_REQUESTS {
+        "60"
     } else {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            HeaderValue::from_static("3600"),
-        )
-    };
+        "3600"
+    });
     (
         status,
         [(header::RETRY_AFTER, retry_after)],
@@ -3703,6 +3716,13 @@ async fn public_quota_status(database: &Database, config: &Config, month: &str) 
             return "unavailable";
         }
     };
+    quota_status(config, billed, reserved)
+}
+
+fn quota_status(config: &Config, billed: u64, reserved: u64) -> &'static str {
+    if !config.quota.enabled {
+        return "available";
+    }
     let limit = config
         .quota
         .monthly_gb
@@ -4666,6 +4686,7 @@ struct AdminQuotaStats {
     monthly_limit_bytes: Option<u64>,
     remaining_bytes: Option<u64>,
     exceeded: bool,
+    status: &'static str,
     timezone: String,
     on_exceeded: String,
 }
@@ -4692,13 +4713,14 @@ async fn admin_stats(headers: HeaderMap, State(state): State<AppState>) -> Respo
         .quota
         .enabled
         .then(|| config.quota.monthly_gb.saturating_mul(1024 * 1024 * 1024));
+    let status = quota_status(&config, overview.response_bytes, overview.reserved_bytes);
     let quota = AdminQuotaStats {
         enabled: config.quota.enabled,
         remaining_bytes: monthly_limit_bytes
             .map(|limit| limit.saturating_sub(overview.response_bytes)),
         monthly_limit_bytes,
-        exceeded: overview.quota_exceeded
-            || monthly_limit_bytes.is_some_and(|limit| overview.response_bytes >= limit),
+        exceeded: status == "exhausted",
+        status,
         timezone: config.quota.timezone.clone(),
         on_exceeded: config.quota.on_exceeded.clone(),
     };

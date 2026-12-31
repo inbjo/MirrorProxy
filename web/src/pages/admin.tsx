@@ -256,11 +256,30 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
     setStats(nextStats)
   }, [])
 
-  const refreshStats = async () => {
+  const statsRequest = React.useRef(0)
+  const refreshStats = React.useCallback(async () => {
+    const sequence = ++statsRequest.current
     const response = await request('/admin/api/stats')
     if (!response.ok) throw new Error('stats unavailable')
-    setStats(await response.json() as AdminStats)
-  }
+    const result = await response.json() as AdminStats
+    if (sequence === statsRequest.current) setStats(result)
+  }, [])
+
+  React.useEffect(() => {
+    if (!token || activeTab !== 'overview') return
+    const refresh = () => {
+      if (!document.hidden) void refreshStats().catch(() => undefined)
+    }
+    const timer = window.setInterval(refresh, 30_000)
+    window.addEventListener('focus', refresh)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [token, activeTab, refreshStats])
+
+  const quotaStatus = stats?.quota.status ?? (stats?.quota.exceeded ? 'exhausted' : 'available')
+  const throttled = stats?.quota.on_exceeded === 'throttle'
 
   const resetMonthlyQuota = async () => {
     const zh = locale === 'zh'
@@ -716,7 +735,16 @@ export function AdminConsole({ locale, theme = 'light', layout = 'mix', tools }:
             else leaveAdvancedTab(configure)
           }} />
         {activeTab === 'overview' ? <section className="admin-tab-panel console-overview"><div className="console-section-head"><div><h3>{text.overview}</h3><p>{stats.month} · {stats.quota.timezone}</p></div><Space wrap><Action disabled={resettingQuota} onClick={() => { void resetMonthlyQuota() }}>{locale === 'zh' ? (resettingQuota ? '重置中…' : '重置计费流量') : (resettingQuota ? 'Resetting…' : 'Reset billed traffic')}</Action><Action className={draft.proxy_pause?.enabled ? 'primary-button' : 'danger-button'} disabled={proxyPauseBusy} onClick={() => { void toggleProxyPause() }}>{draft.proxy_pause?.enabled ? (locale === 'zh' ? '恢复代理服务' : 'Resume proxy') : (locale === 'zh' ? '临时关闭代理' : 'Disable proxy')}</Action></Space></div>
-          {draft.proxy_pause?.enabled ? <Alert type="error" showIcon title={locale === 'zh' ? '代理功能已临时关闭（前台同步显示中）' : 'Proxy services are temporarily disabled (shown publicly)'} description={effectiveProxyPauseReason(draft.proxy_pause, locale)} action={<Button type="primary" loading={proxyPauseBusy} onClick={() => { void toggleProxyPause() }}>{locale === 'zh' ? '恢复代理服务' : 'Resume proxy'}</Button>} /> : stats.quota.exceeded ? <Alert type="error" showIcon title={locale === 'zh' ? `${text.quotaStopped}（前台同步显示中）` : `${text.quotaStopped} (shown publicly)`} description={locale === 'zh' ? '当月计费流量已达到上限，代理请求已暂停。可点击右侧按钮手动重置计费流量以恢复服务。' : 'Monthly billed traffic has reached the limit and proxy requests are paused. Reset billed traffic to resume service.'} action={<Button type="primary" loading={resettingQuota} onClick={() => { void resetMonthlyQuota() }}>{locale === 'zh' ? '重置计费流量' : 'Reset billed traffic'}</Button>} /> : null}
+          {draft.proxy_pause?.enabled ? <Alert type="error" showIcon title={locale === 'zh' ? '代理功能已临时关闭（前台同步显示中）' : 'Proxy services are temporarily disabled (shown publicly)'} description={effectiveProxyPauseReason(draft.proxy_pause, locale)} action={<Button type="primary" loading={proxyPauseBusy} onClick={() => { void toggleProxyPause() }}>{locale === 'zh' ? '恢复代理服务' : 'Resume proxy'}</Button>} /> : quotaStatus === 'reserved' ? (
+            <Alert type="warning" showIcon
+              title={locale === 'zh' ? '代理流量额度暂不可用' : 'Proxy traffic allowance is temporarily unavailable'}
+              description={locale === 'zh' ? '扣除在途请求预留后，剩余额度不足以接收新请求。请等待传输结束或提高月限额。' : 'After in-flight reservations, too little quota remains for a new request. Wait for transfers to finish or raise the monthly limit.'} />
+          ) : quotaStatus === 'exhausted' ? (
+            <Alert type="error" showIcon
+              title={throttled ? (locale === 'zh' ? '已达到月流量上限，代理请求正在限流' : 'Monthly traffic limit reached. Proxy requests are rate limited.') : text.quotaStopped}
+              description={locale === 'zh' ? '可提高月限额或等待下月自动恢复。重置计费流量会清除本月已计费用量。' : 'Raise the monthly limit or wait until next month. Resetting billed traffic clears this month’s usage.'}
+              action={<Button type="primary" loading={resettingQuota} onClick={() => { void resetMonthlyQuota() }}>{locale === 'zh' ? '重置计费流量' : 'Reset billed traffic'}</Button>} />
+          ) : null}
           <div className="console-metrics"><ConsoleMetric label={draft.quota.bidirectional_accounting ? text.billed : text.sent} value={byteLabel(stats.response_bytes)} /><ConsoleMetric label={text.remaining} value={stats.quota.enabled ? byteLabel(stats.quota.remaining_bytes) : '∞'} /><ConsoleMetric label={text.requests} value={stats.request_count.toLocaleString()} /><ConsoleMetric label={text.errors} value={stats.error_count.toLocaleString()} /></div>
           <div className="stats-columns"><ProCard title={text.top}>{stats.targets.length ? stats.targets.map((target) => <div className="stat-row" key={target.target_code}><span>{target.target_code}</span><strong>{byteLabel(target.response_bytes)}</strong><small>{target.request_count} {text.requestLabel}</small></div>) : <p className="empty-stat">{text.noData}</p>}</ProCard><ProCard title={text.daily}>{stats.daily.length ? stats.daily.slice(-8).map((day) => <div className="stat-row" key={`${day.day}-${day.target_code}`}><span>{day.day.slice(5)} · {day.target_code}</span><strong>{byteLabel(day.response_bytes)}</strong><small>{day.error_count} {text.errorLabel}</small></div>) : <p className="empty-stat">{text.noData}</p>}</ProCard></div>
         </section> : null}
