@@ -641,7 +641,7 @@ async fn http2_authority_backs_same_origin_csrf_proof() {
         .uri("https://mirror.example/admin/api/acme/renew")
         .header(header::ORIGIN, "https://mirror.example")
         .header(header::COOKIE, format!("{ADMIN_SESSION_COOKIE}={session}"))
-        .header(CSRF_HEADER, &csrf)
+        .header(CSRF_HEADER, csrf.as_str())
         .body(Body::empty())
         .unwrap();
     assert_eq!(request.headers().get(header::HOST), None);
@@ -657,7 +657,7 @@ async fn http2_authority_backs_same_origin_csrf_proof() {
                 .uri("https://mirror.example/admin/api/acme/renew")
                 .header(header::ORIGIN, "https://attacker.example")
                 .header(header::COOKIE, format!("{ADMIN_SESSION_COOKIE}={session}"))
-                .header(CSRF_HEADER, &csrf)
+                .header(CSRF_HEADER, csrf.as_str())
                 .body(Body::empty())
                 .unwrap(),
         )

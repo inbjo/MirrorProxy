@@ -42,7 +42,10 @@ use anyhow::Context;
 use axum::{
     body::Body,
     extract::{connect_info::ConnectInfo, Path as AxumPath, Query, Request, State},
-    http::{header, uri::Authority, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, Version},
+    http::{
+        header, uri::Authority, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri,
+        Version,
+    },
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
@@ -396,7 +399,11 @@ fn materialize_http2_host(request: &mut Request) -> Result<(), StatusCode> {
 async fn normalize_http2_authority(request: Request, next: Next) -> Response {
     let mut request = request;
     if let Err(status) = materialize_http2_host(&mut request) {
-        return (status, [(header::CONNECTION, HeaderValue::from_static("close"))]).into_response();
+        return (
+            status,
+            [(header::CONNECTION, HeaderValue::from_static("close"))],
+        )
+            .into_response();
     }
     next.run(request).await
 }
