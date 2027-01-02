@@ -42,7 +42,7 @@ use anyhow::Context;
 use axum::{
     body::Body,
     extract::{connect_info::ConnectInfo, Path as AxumPath, Query, Request, State},
-    http::{header, uri::Authority, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri},
+    http::{header, uri::Authority, HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, Version},
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
@@ -362,6 +362,43 @@ fn forwarded_header_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a 
         .next()
         .map(str::trim)
         .filter(|value| !value.is_empty())
+}
+
+/// HTTP/2 carries the target authority in the `:authority` pseudo-header and
+/// sends no `Host` header; hyper exposes it through `Uri::authority` only.
+/// Every host-based check (same-origin CSRF, subdomain routing, public base
+/// URL derivation) reads `Host`, so materialize it once at the edge. A client
+/// that already sent `Host` is left untouched, and the request is rejected
+/// when both are present but disagree, matching RFC 9113 §8.3.1.
+fn materialize_http2_host(request: &mut Request) -> Result<(), StatusCode> {
+    if request.version() != Version::HTTP_2 {
+        return Ok(());
+    }
+    let Some(authority) = request.uri().authority().map(|value| value.as_str()) else {
+        return Ok(());
+    };
+    let Ok(value) = HeaderValue::from_str(authority) else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    match request.headers().get(header::HOST) {
+        None => {
+            request.headers_mut().insert(header::HOST, value);
+        }
+        Some(existing) => {
+            if existing.as_bytes() != value.as_bytes() {
+                return Err(StatusCode::BAD_REQUEST);
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn normalize_http2_authority(request: Request, next: Next) -> Response {
+    let mut request = request;
+    if let Err(status) = materialize_http2_host(&mut request) {
+        return (status, [(header::CONNECTION, HeaderValue::from_static("close"))]).into_response();
+    }
+    next.run(request).await
 }
 
 #[tokio::main]
@@ -2448,6 +2485,7 @@ async fn build_application(config: Config) -> anyhow::Result<BuiltApplication> {
             state.clone(),
             observability_middleware,
         ))
+        .layer(middleware::from_fn(normalize_http2_authority))
         .layer(middleware::from_fn_with_state(state.clone(), runtime::pin))
         .with_state(state.clone());
     Ok(BuiltApplication {

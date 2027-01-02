@@ -620,6 +620,124 @@ async fn cookie_authenticated_mutations_require_same_origin_csrf_proof() {
 }
 
 #[tokio::test]
+async fn http2_authority_backs_same_origin_csrf_proof() {
+    // Browsers negotiate HTTP/2 on TLS, where the target authority travels in
+    // the `:authority` pseudo-header and no `Host` header is sent. Without the
+    // normalization layer every browser mutation used to fail with
+    // `csrf_invalid` even for a correct, session-bound proof.
+    let app = Router::new()
+        .route(
+            "/admin/api/acme/renew",
+            post(|| async { StatusCode::ACCEPTED }),
+        )
+        .layer(middleware::from_fn(csrf_protection_middleware))
+        .layer(middleware::from_fn(normalize_http2_authority));
+    let session = "test-admin-session";
+    let csrf = csrf_token(session);
+
+    let request = Request::builder()
+        .version(Version::HTTP_2)
+        .method(Method::POST)
+        .uri("https://mirror.example/admin/api/acme/renew")
+        .header(header::ORIGIN, "https://mirror.example")
+        .header(header::COOKIE, format!("{ADMIN_SESSION_COOKIE}={session}"))
+        .header(CSRF_HEADER, &csrf)
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(request.headers().get(header::HOST), None);
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::ACCEPTED);
+
+    // A mismatched Origin must still be rejected under HTTP/2.
+    let response = app
+        .oneshot(
+            Request::builder()
+                .version(Version::HTTP_2)
+                .method(Method::POST)
+                .uri("https://mirror.example/admin/api/acme/renew")
+                .header(header::ORIGIN, "https://attacker.example")
+                .header(header::COOKIE, format!("{ADMIN_SESSION_COOKIE}={session}"))
+                .header(CSRF_HEADER, &csrf)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[test]
+fn http2_authority_normalization_preserves_host_semantics() {
+    let mut request = Request::builder()
+        .version(Version::HTTP_2)
+        .method(Method::GET)
+        .uri("https://mirror.example:8443/healthz")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(materialize_http2_host(&mut request), Ok(()));
+    assert_eq!(
+        request.headers().get(header::HOST),
+        Some(&HeaderValue::from_static("mirror.example:8443"))
+    );
+
+    // An explicit Host that agrees with :authority is left untouched.
+    let mut request = Request::builder()
+        .version(Version::HTTP_2)
+        .method(Method::GET)
+        .uri("https://mirror.example/healthz")
+        .header(header::HOST, "mirror.example")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(materialize_http2_host(&mut request), Ok(()));
+    assert_eq!(
+        request.headers().get(header::HOST),
+        Some(&HeaderValue::from_static("mirror.example"))
+    );
+
+    // Disagreeing Host and :authority is a malformed request (RFC 9113 §8.3.1).
+    let mut request = Request::builder()
+        .version(Version::HTTP_2)
+        .method(Method::GET)
+        .uri("https://mirror.example/healthz")
+        .header(header::HOST, "attacker.example")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        materialize_http2_host(&mut request),
+        Err(StatusCode::BAD_REQUEST)
+    );
+
+    // HTTP/1.1 already carries Host; it must never be rewritten.
+    let mut request = Request::builder()
+        .version(Version::HTTP_11)
+        .method(Method::GET)
+        .uri("https://mirror.example/healthz")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(materialize_http2_host(&mut request), Ok(()));
+    assert_eq!(request.headers().get(header::HOST), None);
+}
+
+#[test]
+fn http2_authority_backs_host_derivation_helpers() {
+    let mut request = Request::builder()
+        .version(Version::HTTP_2)
+        .method(Method::GET)
+        .uri("https://tenant.mirror.example/api/public-config")
+        .body(Body::empty())
+        .unwrap();
+    materialize_http2_host(&mut request).expect("valid authority");
+    assert_eq!(
+        request_host(request.headers()).as_deref(),
+        Some("tenant.mirror.example")
+    );
+    assert_eq!(
+        request_public_base_url(request.headers()).as_deref(),
+        Some("http://tenant.mirror.example")
+    );
+}
+
+#[tokio::test]
 async fn bearer_only_control_mutations_do_not_require_browser_csrf_proof() {
     let app = Router::new()
         .route(
