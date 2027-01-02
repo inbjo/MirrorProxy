@@ -47,8 +47,12 @@ class ManifestTests(unittest.TestCase):
                 self.assertNotIn('Dependencies:', entry)
                 self.assertNotIn('NestedInstallerFiles:', entry)
             locale = (output / 'winget/manifests/i/Inbjo/MirrorProxy/1.7.3/Inbjo.MirrorProxy.locale.en-US.yaml').read_text()
-            self.assertIn('ReleaseNotesUrl: https://github.com/inbjo/MirrorProxy/releases/tag/v1.7.3', locale)
-            self.assertIn('Documentations:\n- DocumentLabel: Wiki\n  DocumentUrl: https://github.com/inbjo/MirrorProxy/wiki', locale)
+            # The generator resolves the repository from GITHUB_REPOSITORY and
+            # only falls back to the upstream default locally; the expectation
+            # must follow the same source so forks and mirrors stay green.
+            repository = os.environ.get('GITHUB_REPOSITORY', 'inbjo/MirrorProxy')
+            self.assertIn(f'ReleaseNotesUrl: https://github.com/{repository}/releases/tag/v1.7.3', locale)
+            self.assertIn(f'Documentations:\n- DocumentLabel: Wiki\n  DocumentUrl: https://github.com/{repository}/wiki', locale)
             brew = (output / 'mirrorproxy.rb').read_text()
             for target in targets[:3]:
                 self.assertIn('/mirrorproxy-client-' + target, brew)
